@@ -20,39 +20,27 @@ asarUnpack:
 mac:
   category: public.app-category.developer-tools
   target:
-    - target: dmg
-      arch:
-        - arm64
-        - x64
-    - target: zip
-      arch:
-        - arm64
-        - x64
+    - dmg
+    - zip
+  artifactName: Portside-SFTP-${version}-mac-${arch}.${ext}
 
 linux:
   category: Utility;System;FileTools
   target:
-    - target: AppImage
-      arch:
-        - x64
-        - arm64
-  artifactName: Portside-SFTP-${version}-${arch}.AppImage
+    - AppImage
+  artifactName: Portside-SFTP-${version}-linux-${arch}.${ext}
 
 win:
   target:
-    - target: nsis
-      arch:
-        - x64
-    - target: portable
-      arch:
-        - x64
+    - nsis
+    - portable
 
 nsis:
-  artifactName: Portside-SFTP-${version}-${arch}-setup.exe
+  artifactName: Portside-SFTP-${version}-win-${arch}-setup.exe
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
 
 portable:
-  artifactName: Portside-SFTP-${version}-${arch}-portable.exe
+  artifactName: Portside-SFTP-${version}-win-${arch}-portable.exe
