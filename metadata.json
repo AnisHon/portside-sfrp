@@ -1,0 +1,6 @@
+{
+  "name": "Portside SFTP",
+  "description": "Cross-platform SSH/SFTP graphical file manager for Linux and macOS with Finder and Dolphin workflows, ~/.ssh/config integration, host key verification, and streaming batch transfers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

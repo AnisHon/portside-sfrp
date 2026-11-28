@@ -1,0 +1,596 @@
+import {
+  AlertTriangle,
+  Binary,
+  Check,
+  Download,
+  Film,
+  Loader2,
+  Save,
+  ShieldAlert,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../api/client';
+import { useI18n } from '../i18n';
+import type {
+  FileEntry,
+  FileOpenPreferences,
+  OpenMode,
+  PreviewResponse,
+  SafetyPrepareRequest,
+} from '../shared/types';
+import { formatBytes, formatDateTime, getOpenModeOptions } from '../utils/format';
+import { CodeViewer } from './CodeViewer';
+import { MarkdownRenderer } from './MarkdownRenderer';
+
+interface PreviewModalProps {
+  sessionId: string;
+  entry: FileEntry;
+  initialMode: OpenMode;
+  darkMode: boolean;
+  preferences: FileOpenPreferences;
+  onClose: () => void;
+  onSaved: () => void;
+  onDownload: (entry: FileEntry) => void;
+  onSetDefaultMode: (ext: string, mode: OpenMode) => void;
+  onOpenSettings: () => void;
+  onNotify: (msg: string, tone?: 'info' | 'error') => void;
+  onRequestWriteAuth: (req: SafetyPrepareRequest) => Promise<string | null>;
+}
+
+const PREVIEW_VIEW_MODES: OpenMode[] = ['markdown', 'code', 'editor', 'image', 'media', 'pdf', 'hex'];
+
+export function PreviewModal({
+  sessionId,
+  entry,
+  initialMode,
+  darkMode,
+  preferences,
+  onClose,
+  onSaved,
+  onDownload,
+  onSetDefaultMode,
+  onOpenSettings,
+  onNotify,
+  onRequestWriteAuth,
+}: PreviewModalProps) {
+  const { t } = useI18n();
+  const [activeMode, setActiveMode] = useState<OpenMode>(initialMode);
+  const [confirmed, setConfirmed] = useState(false);
+  const [data, setData] = useState<PreviewResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const loadingMoreRef = useRef(false);
+  const previewSeqRef = useRef(0);
+
+  useEffect(() => {
+    setActiveMode(initialMode);
+    setConfirmed(false);
+  }, [initialMode, entry.path]);
+
+  useEffect(() => {
+    const seq = ++previewSeqRef.current;
+    loadingMoreRef.current = false;
+    setLoading(true);
+    setLoadingMore(false);
+    setError(null);
+    api
+      .previewFile(sessionId, entry.path, activeMode, confirmed)
+      .then((res) => {
+        if (seq !== previewSeqRef.current) return;
+        setData(res);
+        setDraft(res.content ?? '');
+      })
+      .catch((err) => {
+        if (seq !== previewSeqRef.current) return;
+        setError(err instanceof Error ? err.message : t('previewModal.loadFailed'));
+      })
+      .finally(() => {
+        if (seq === previewSeqRef.current) setLoading(false);
+      });
+  }, [sessionId, entry.path, activeMode, confirmed, t]);
+
+  const loadNextChunk = useCallback(async () => {
+    if (!data || !data.hasMore || data.nextOffset === undefined) return;
+    if (loadingMoreRef.current) return;
+
+    const seq = previewSeqRef.current;
+    const chunkMode: 'text' | 'hex' = activeMode === 'hex' || data.kind === 'binary' ? 'hex' : 'text';
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+
+    try {
+      const chunk = await api.previewFileChunk(
+        sessionId,
+        entry.path,
+        chunkMode,
+        data.nextOffset,
+        data.chunkSize
+      );
+      if (seq !== previewSeqRef.current) return;
+      setData((prev) => {
+        if (!prev) return prev;
+        if (chunkMode === 'hex') {
+          const appendedHex = prev.hexPreview
+            ? `${prev.hexPreview}\n${chunk.hexPreview ?? ''}`
+            : chunk.hexPreview ?? '';
+          return {
+            ...prev,
+            hexPreview: appendedHex,
+            loadedBytes: chunk.nextOffset,
+            nextOffset: chunk.nextOffset,
+            hasMore: chunk.hasMore,
+            truncated: chunk.hasMore,
+          };
+        }
+        const appendedText = (prev.content ?? '') + (chunk.content ?? '');
+        return {
+          ...prev,
+          content: appendedText,
+          loadedBytes: chunk.nextOffset,
+          nextOffset: chunk.nextOffset,
+          hasMore: chunk.hasMore,
+          truncated: chunk.hasMore,
+        };
+      });
+    } catch (err) {
+      if (seq === previewSeqRef.current) {
+        onNotify(err instanceof Error ? err.message : t('previewModal.loadFailed'), 'error');
+      }
+    } finally {
+      if (seq === previewSeqRef.current) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [data, activeMode, sessionId, entry.path, onNotify, t]);
+
+  const handleContainerScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (!data?.chunked || !data.hasMore || loadingMoreRef.current) return;
+    const el = e.currentTarget;
+    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (remaining < 360) {
+      void loadNextChunk();
+    }
+  };
+
+  const isEditableEditor = activeMode === 'editor' && data?.policy === 'load' && Boolean(data?.editable) && !data?.chunked;
+  const dirty = isEditableEditor && draft !== (data?.content ?? '');
+
+  const handleSave = useCallback(async () => {
+    setSaving(true);
+    try {
+      const token = await onRequestWriteAuth({
+        operation: 'write',
+        sessionId,
+        paths: [entry.path],
+      });
+      if (!token) return;
+      await api.writeTextFile(sessionId, entry.path, draft, token);
+      setData((prev) => (prev ? { ...prev, content: draft, size: new Blob([draft]).size } : prev));
+      onSaved();
+      onNotify(t('toast.fileSaved', { name: entry.name }));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : t('toast.fileSaveFailed'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  }, [sessionId, entry.path, entry.name, draft, onSaved, onNotify, onRequestWriteAuth, t]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      const inEditable = target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.tagName === 'SELECT');
+      if (e.key === 'Escape') onClose();
+      if (e.key === ' ' && !inEditable) {
+        e.preventDefault();
+        onClose();
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && isEditableEditor) {
+        e.preventDefault();
+        void handleSave();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isEditableEditor, handleSave, onClose]);
+
+  const ext = entry.extension.toLowerCase();
+  const currentDefaultForExt = ext ? preferences.extensionMap[ext] : undefined;
+  const isAlreadyDefault = Boolean(ext && currentDefaultForExt === activeMode);
+
+  const loadedBytes = data?.loadedBytes ?? 0;
+  const totalBytes = data?.size ?? entry.size;
+  const loadedPct = totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 100;
+
+  const renderChunkFooter = () => {
+    if (!data?.chunked) return null;
+    return (
+      <div className="mt-4 pt-3 pb-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+        {loadingMore ? (
+          <span className="inline-flex items-center gap-2 text-blue-600 dark:text-blue-400">
+            <Loader2 size={14} className="animate-spin" />
+            {t('previewModal.loadingNextChunk')}
+          </span>
+        ) : data.hasMore ? (
+          <button
+            type="button"
+            onClick={() => void loadNextChunk()}
+            className="px-3.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
+          >
+            {t('previewModal.loadMoreChunkBtn', { size: formatBytes(data.chunkSize || 256 * 1024) })}
+          </button>
+        ) : (
+          <span>{t('previewModal.allChunksLoaded', { total: formatBytes(totalBytes) })}</span>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-5"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-full max-w-[980px] h-[85vh] rounded-xl bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <div className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+              {entry.name}
+              {dirty ? ` · ${t('previewModal.unsaved')}` : ''}
+            </div>
+            <div className="text-[11.5px] text-slate-500 dark:text-slate-400 flex items-center gap-2 font-mono tabular-nums truncate mt-0.5">
+              <span>{formatBytes(entry.size)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{entry.permissions}</span>
+              <span aria-hidden="true">·</span>
+              <span>{formatDateTime(entry.mtime)}</span>
+              {data?.mimeType && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{data.mimeType}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Open With Mode Selector */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                {t('previewModal.openWithLabel')}
+              </span>
+              <select
+                value={activeMode}
+                onChange={(e) => {
+                  setConfirmed(false);
+                  setActiveMode(e.target.value as OpenMode);
+                }}
+                className="h-7 px-2 rounded-md bg-white dark:bg-[#12151C] border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500 cursor-pointer"
+              >
+                {getOpenModeOptions(t)
+                  .filter((o) => PREVIEW_VIEW_MODES.includes(o.id))
+                  .map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            {ext && (
+              <button
+                type="button"
+                disabled={isAlreadyDefault}
+                onClick={() => onSetDefaultMode(ext, activeMode)}
+                title={t('previewModal.setAsExtDefaultTooltip', { ext })}
+                className={`h-7 px-2.5 text-xs rounded-md border inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                  isAlreadyDefault
+                    ? 'border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 cursor-default'
+                    : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
+                }`}
+              >
+                {isAlreadyDefault ? (
+                  <>
+                    <Check size={12} />
+                    {t('previewModal.extDefaultActive', { ext })}
+                  </>
+                ) : (
+                  <>{t('previewModal.setAsExtDefault', { ext })}</>
+                )}
+              </button>
+            )}
+
+            {isEditableEditor && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSave()}
+                className="h-7 inline-flex items-center gap-1.5 px-3 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                <Save size={13} />
+                {saving ? t('common.saving') : t('previewModal.saveBtn')}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title={t('previewModal.manageDefaultsTooltip')}
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <SlidersHorizontal size={13} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onDownload(entry)}
+              className="h-7 inline-flex items-center gap-1.5 px-2.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            >
+              <Download size={13} />
+              {t('common.download')}
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div
+          onScroll={handleContainerScroll}
+          className="flex-1 overflow-auto bg-[#FAFBFD] dark:bg-[#11141B]"
+        >
+          {loading ? (
+            <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 size={15} className="animate-spin" />
+              {t('previewModal.loadingContent')}
+            </div>
+          ) : error ? (
+            <div className="h-full flex items-center justify-center text-xs text-red-600 dark:text-red-400 p-6">
+              {error}
+            </div>
+          ) : !data ? null : data.policy === 'reject' ? (
+            /* Hard Rejection for Oversized Files / Images */
+            <div className="h-full flex items-center justify-center p-8">
+              <div className="max-w-md w-full rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-[#181C25] p-6 text-center shadow-sm">
+                <div className="w-11 h-11 rounded-full bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto mb-3.5">
+                  <ShieldAlert size={22} />
+                </div>
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 mb-2">
+                  {t('previewModal.oversizedRejectTitle')}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-5">
+                  {data.kind === 'image'
+                    ? t('previewModal.oversizedRejectImageDesc', {
+                        size: formatBytes(data.size),
+                        limit: formatBytes(data.hardLimit || 50 * 1024 * 1024),
+                      })
+                    : data.kind === 'pdf'
+                      ? t('previewModal.oversizedRejectPdfDesc', {
+                          size: formatBytes(data.size),
+                          limit: formatBytes(data.hardLimit || 100 * 1024 * 1024),
+                        })
+                      : t('previewModal.oversizedRejectTextDesc', {
+                          size: formatBytes(data.size),
+                          limit: formatBytes(data.hardLimit || 50 * 1024 * 1024),
+                        })}
+                </p>
+                <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => onDownload(entry)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                  >
+                    <Download size={13.5} />
+                    {t('common.download')}
+                  </button>
+                  {data.kind !== 'image' && data.kind !== 'pdf' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmed(false);
+                        setActiveMode('hex');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Binary size={13.5} />
+                      {t('previewModal.switchToHexBtn')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : data.policy === 'confirm' ? (
+            /* Interactive Confirmation for Moderately Large Files */
+            <div className="h-full flex items-center justify-center p-8">
+              <div className="max-w-md w-full rounded-xl border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-[#181C25] p-6 text-center shadow-sm">
+                <div className="w-11 h-11 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto mb-3.5">
+                  <AlertTriangle size={22} />
+                </div>
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 mb-2">
+                  {t('previewModal.largeConfirmTitle')}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-5">
+                  {data.kind === 'image'
+                    ? t('previewModal.largeConfirmImageDesc', {
+                        size: formatBytes(data.size),
+                        threshold: formatBytes(data.confirmThreshold || 15 * 1024 * 1024),
+                      })
+                    : data.kind === 'pdf'
+                      ? t('previewModal.largeConfirmPdfDesc', {
+                          size: formatBytes(data.size),
+                          threshold: formatBytes(data.confirmThreshold || 25 * 1024 * 1024),
+                        })
+                      : t('previewModal.largeConfirmTextDesc', {
+                          size: formatBytes(data.size),
+                          threshold: formatBytes(data.confirmThreshold || 512 * 1024),
+                          chunkSize: formatBytes(data.chunkSize || 256 * 1024),
+                        })}
+                </p>
+                <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmed(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                  >
+                    {data.chunked ? t('previewModal.continueScrollBtn') : t('previewModal.continueViewBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDownload(entry)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Download size={13.5} />
+                    {t('common.download')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-3.5 py-2 text-xs font-medium rounded-md text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : activeMode === 'image' || data.kind === 'image' ? (
+            <div className="h-full flex items-center justify-center p-6">
+              <img
+                src={data.streamUrl}
+                alt={entry.name}
+                referrerPolicy="no-referrer"
+                className="max-w-full max-h-full object-contain rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+              />
+            </div>
+          ) : activeMode === 'media' || data.kind === 'audio' || data.kind === 'video' ? (
+            <div className="h-full flex flex-col">
+              <div className="px-4 py-1.5 bg-slate-100/90 dark:bg-[#141821] border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 text-[11.5px] text-slate-600 dark:text-slate-300 shrink-0">
+                <Film size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                <span>{t('previewModal.streamingBadge')}</span>
+              </div>
+              {data.kind === 'audio' ? (
+                <div className="flex-1 flex items-center justify-center p-8">
+                  <audio controls preload="metadata" src={data.streamUrl} className="w-full max-w-lg" />
+                </div>
+              ) : (
+                <div className="flex-1 flex items-center justify-center p-4 bg-black min-h-0">
+                  <video
+                    controls
+                    preload="metadata"
+                    playsInline
+                    src={data.streamUrl}
+                    className="max-w-full max-h-full"
+                  />
+                </div>
+              )}
+            </div>
+          ) : activeMode === 'pdf' || data.kind === 'pdf' ? (
+            <iframe
+              src={data.streamUrl}
+              title={entry.name}
+              className="w-full h-full border-0"
+            />
+          ) : activeMode === 'hex' || data.kind === 'binary' ? (
+            <div className="p-5">
+              <div className="text-xs text-slate-500 dark:text-slate-400 mb-3 font-mono tabular-nums">
+                {t('previewModal.hexHeader', {
+                  loaded: formatBytes(loadedBytes || Math.min(entry.size, 16 * 1024)),
+                  total: formatBytes(totalBytes),
+                })}
+              </div>
+              <pre className="p-4 rounded-lg bg-slate-900 text-slate-200 font-mono text-[11.5px] leading-5 overflow-x-auto">
+                {data.hexPreview || t('common.emptyFile')}
+              </pre>
+              {renderChunkFooter()}
+            </div>
+          ) : activeMode === 'editor' ? (
+            data.chunked ? (
+              <div className="h-full flex flex-col">
+                <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 shrink-0">
+                  {t('previewModal.editorTruncated')}
+                </div>
+                <div className="flex-1 min-h-0">
+                  <CodeViewer
+                    code={data.content ?? ''}
+                    language="plaintext"
+                    chunked={Boolean(data.chunked)}
+                    loadedBytes={loadedBytes}
+                    totalBytes={totalBytes}
+                    chunkSize={data.chunkSize}
+                    hasMore={Boolean(data.hasMore)}
+                    loadingMore={loadingMore}
+                    onLoadMore={() => void loadNextChunk()}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="h-full flex flex-col">
+                <textarea
+                  value={draft}
+                  readOnly={!data.editable}
+                  onChange={(e) => setDraft(e.target.value)}
+                  spellCheck={false}
+                  className="flex-1 w-full p-4 font-mono text-[12.5px] leading-6 bg-white dark:bg-[#11141B] text-slate-900 dark:text-slate-100 outline-none resize-none"
+                />
+              </div>
+            )
+          ) : activeMode === 'markdown' || data.kind === 'markdown' ? (
+            <div className="min-h-full bg-white dark:bg-[#141821]">
+              {data.chunked && (
+                <div className="px-6 py-2 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300">
+                  {t('previewModal.markdownTruncated', {
+                    loaded: formatBytes(loadedBytes),
+                    total: formatBytes(totalBytes),
+                    pct: loadedPct,
+                  })}
+                </div>
+              )}
+              <MarkdownRenderer content={data.content ?? ''} darkMode={darkMode} />
+              {renderChunkFooter()}
+            </div>
+          ) : (
+            <div className="h-full flex flex-col">
+              {data.chunked && (
+                <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 shrink-0">
+                  {t('previewModal.codeTruncated', {
+                    loaded: formatBytes(loadedBytes),
+                    total: formatBytes(totalBytes),
+                    pct: loadedPct,
+                  })}
+                </div>
+              )}
+              <div className="flex-1 min-h-0">
+                <CodeViewer
+                  code={data.content ?? ''}
+                  language={data.language}
+                  chunked={Boolean(data.chunked)}
+                  loadedBytes={loadedBytes}
+                  totalBytes={totalBytes}
+                  chunkSize={data.chunkSize}
+                  hasMore={Boolean(data.hasMore)}
+                  loadingMore={loadingMore}
+                  onLoadMore={() => void loadNextChunk()}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

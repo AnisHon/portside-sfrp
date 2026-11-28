@@ -1,0 +1,1655 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from './api/client';
+import { ConnectionModal } from './components/ConnectionModal';
+import { FilePane, type InternalDragPayload } from './components/FilePane';
+import { HostKeyModal } from './components/HostKeyModal';
+import { PreviewModal } from './components/PreviewModal';
+import { PropertiesModal } from './components/PropertiesModal';
+import { SettingsModal } from './components/SettingsModal';
+import {
+  NamePromptModal,
+  ShortcutsModal,
+} from './components/ShortcutsModal';
+import { Sidebar } from './components/Sidebar';
+import { TabBar, type WorkspaceTab } from './components/TabBar';
+import { TransferDrawer } from './components/TransferDrawer';
+import { SafetyStatusModal, WriteAuthModal } from './components/WriteAuthModal';
+import { useI18n } from './i18n';
+import type {
+  ConflictAction,
+  ConnectionPayload,
+  ConnectionProfile,
+  FileEntry,
+  FileOpenPreferences,
+  HostKeyChallenge,
+  LocaleCode,
+  OpenMode,
+  SafetyPrepareRequest,
+  SafetyStatusResponse,
+  SandboxStatus,
+  SearchJob,
+  SearchResultEntry,
+  SessionInfo,
+  SystemInfo,
+  TransferJob,
+} from './shared/types';
+import { getParentPath, resolveEffectiveOpenMode } from './utils/format';
+
+interface ClipboardData {
+  mode: 'copy' | 'cut';
+  sessionId: string;
+  paths: string[];
+}
+
+interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'info' | 'error';
+}
+
+function makeTab(sessionId: string, initialPath: string): WorkspaceTab {
+  return {
+    id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    sessionId,
+    path: initialPath,
+    history: [initialPath],
+    historyIndex: 0,
+    viewMode: 'list',
+    showHidden: false,
+    sortField: 'name',
+    sortDirection: 'asc',
+    searchQuery: '',
+  };
+}
+
+export default function App() {
+  const { locale, setLocale, t } = useI18n();
+  const [darkMode, setDarkMode] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('portside-theme') === 'dark';
+  });
+
+  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [savedConnections, setSavedConnections] = useState<ConnectionProfile[]>([]);
+  const [sshConfigConnections, setSshConfigConnections] = useState<ConnectionProfile[]>([]);
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus | null>(null);
+  const [sandboxBusy, setSandboxBusy] = useState(false);
+
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => [makeTab('local', '/')]);
+  const [activeTabId, setActiveTabId] = useState<string>(() => '');
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [secondaryTab, setSecondaryTab] = useState<WorkspaceTab>(() => makeTab('local', '/'));
+  const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary');
+
+  const [selectedPrimary, setSelectedPrimary] = useState<string[]>([]);
+  const [selectedSecondary, setSelectedSecondary] = useState<string[]>([]);
+  const [clipboard, setClipboard] = useState<ClipboardData | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Signals for keyboard shortcuts inside active pane
+  const [focusPathSignal, setFocusPathSignal] = useState(0);
+  const [focusSearchSignal, setFocusSearchSignal] = useState(0);
+  const [renameSignal, setRenameSignal] = useState(0);
+
+  // Visible entries ref per pane for keyboard navigation (Cmd+A, Space, Delete)
+  const primaryEntriesRef = useRef<FileEntry[]>([]);
+  const secondaryEntriesRef = useRef<FileEntry[]>([]);
+
+  // Modals
+  const [connectionModal, setConnectionModal] = useState<{
+    open: boolean;
+    profile: ConnectionProfile | null;
+    busy: boolean;
+    error: string | null;
+  }>({ open: false, profile: null, busy: false, error: null });
+  const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [hostKeyChallenge, setHostKeyChallenge] = useState<{
+    challenge: HostKeyChallenge;
+    busy: boolean;
+  } | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<{
+    sessionId: string;
+    entry: FileEntry;
+    mode: OpenMode;
+  } | null>(null);
+  const [preferences, setPreferences] = useState<FileOpenPreferences>({
+    extensionMap: {
+      md: 'markdown',
+      markdown: 'markdown',
+      mdx: 'markdown',
+      ts: 'code',
+      tsx: 'code',
+      js: 'code',
+      jsx: 'code',
+      py: 'code',
+      go: 'code',
+      rs: 'code',
+      sh: 'code',
+      json: 'code',
+      yaml: 'code',
+      yml: 'code',
+      conf: 'code',
+      env: 'editor',
+      txt: 'editor',
+      log: 'code',
+      svg: 'image',
+      png: 'image',
+      jpg: 'image',
+      pdf: 'pdf',
+      mp4: 'media',
+      mp3: 'media',
+    },
+    fallbackTextMode: 'code',
+  });
+  const [settingsModal, setSettingsModal] = useState<{
+    open: boolean;
+    initialTab: 'open-with' | 'packaging';
+  }>({ open: false, initialTab: 'open-with' });
+  const [propertiesTarget, setPropertiesTarget] = useState<{
+    sessionId: string;
+    entries: FileEntry[];
+    initialTab: 'info' | 'chmod';
+  } | null>(null);
+  const [namePrompt, setNamePrompt] = useState<{
+    kind: 'folder' | 'file';
+    sessionId: string;
+    parentPath: string;
+  } | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  // Hard Read-Only Safety Lock State & Scoped Temporary Authorization Modal
+  const [safetyStatus, setSafetyStatus] = useState<SafetyStatusResponse | null>(null);
+  const [safetyStatusOpen, setSafetyStatusOpen] = useState(false);
+  const [writeAuthDialog, setWriteAuthDialog] = useState<{
+    request: SafetyPrepareRequest;
+    resolve: (token: string | null) => void;
+  } | null>(null);
+
+  // Transfers, Searches & Notifications
+  const [transfers, setTransfers] = useState<TransferJob[]>([]);
+  const [searchJobs, setSearchJobs] = useState<SearchJob[]>([]);
+  const [transfersExpanded, setTransfersExpanded] = useState(true);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const searchMatchListenersRef = useRef<Map<string, Set<(matches: SearchResultEntry[]) => void>>>(
+    new Map()
+  );
+
+  // Apply dark mode class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) root.classList.add('dark');
+    else root.classList.remove('dark');
+    try {
+      localStorage.setItem('portside-theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage failures
+    }
+  }, [darkMode]);
+
+  const notify = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  const refreshSafetyStatus = useCallback(() => {
+    api
+      .getSafetyStatus()
+      .then((st) => setSafetyStatus(st))
+      .catch(() => {});
+  }, []);
+
+  const requestWriteAuthorization = useCallback(
+    (request: SafetyPrepareRequest): Promise<string | null> => {
+      return new Promise((resolve) => {
+        setWriteAuthDialog({ request, resolve });
+      });
+    },
+    []
+  );
+
+  const handleRevokeAllSafetyGrants = useCallback(async () => {
+    try {
+      const res = await api.revokeAllWriteGrants();
+      setSafetyStatus(res.status);
+      notify(t('toast.safetyRevokedAll', { count: res.revokedCount }));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.safetyRevokeFailed'), 'error');
+    }
+  }, [notify, t]);
+
+  const refreshMetadata = useCallback(async () => {
+    const [sys, conns, sessList, sb, prefs, safety] = await Promise.all([
+      api.getSystemInfo(),
+      api.listConnections(),
+      api.listSessions(),
+      api.getSandboxStatus(),
+      api.getPreferences().catch(() => null),
+      api.getSafetyStatus().catch(() => null),
+    ]);
+    setSystemInfo(sys);
+    setSavedConnections(conns.saved);
+    setSshConfigConnections(conns.sshConfig);
+    setSessions(sessList);
+    setSandboxStatus(sb);
+    if (safety) setSafetyStatus(safety);
+    if (prefs) {
+      setPreferences(prefs);
+      if (prefs.locale) {
+        setLocale(prefs.locale);
+      }
+    }
+    return { sys, sessList };
+  }, [setLocale]);
+
+  // Initial bootstrap
+  useEffect(() => {
+    refreshMetadata()
+      .then(({ sys }) => {
+        const initial = makeTab('local', sys.homedir);
+        setTabs([initial]);
+        setActiveTabId(initial.id);
+        setSecondaryTab(makeTab('local', sys.homedir));
+      })
+      .catch((err) => {
+        notify(err instanceof Error ? err.message : t('toast.initFailed'), 'error');
+      });
+  }, [refreshMetadata, notify]);
+
+  // Subscribe to SSE transfer updates
+  useEffect(() => {
+    const es = new EventSource('/api/transfers/events');
+    es.addEventListener('snapshot', (e) => {
+      try {
+        const list = JSON.parse((e as MessageEvent).data) as TransferJob[];
+        setTransfers(list);
+      } catch {
+        // Ignore parse error
+      }
+    });
+    es.addEventListener('update', (e) => {
+      try {
+        const job = JSON.parse((e as MessageEvent).data) as TransferJob;
+        setTransfers((prev) => {
+          const idx = prev.findIndex((item) => item.id === job.id);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = job;
+            return next;
+          }
+          return [job, ...prev];
+        });
+        if (
+          job.status === 'completed' ||
+          ((job.status === 'cancelled' || job.status === 'failed') && job.filesCompleted > 0)
+        ) {
+          setRefreshTick((t) => t + 1);
+        }
+        if (
+          job.status === 'completed' ||
+          job.status === 'cancelled' ||
+          job.status === 'failed' ||
+          job.status === 'running'
+        ) {
+          refreshSafetyStatus();
+        }
+      } catch {
+        // Ignore parse error
+      }
+    });
+    return () => es.close();
+  }, [refreshSafetyStatus]);
+
+  // Subscribe to SSE recursive search updates & streaming match batches
+  useEffect(() => {
+    const es = new EventSource('/api/search/events');
+    es.addEventListener('snapshot', (e) => {
+      try {
+        const list = JSON.parse((e as MessageEvent).data) as SearchJob[];
+        setSearchJobs(list);
+      } catch {
+        // Ignore parse error
+      }
+    });
+    es.addEventListener('update', (e) => {
+      try {
+        const job = JSON.parse((e as MessageEvent).data) as SearchJob;
+        setSearchJobs((prev) => {
+          const idx = prev.findIndex((item) => item.id === job.id);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = job;
+            return next;
+          }
+          return [job, ...prev];
+        });
+      } catch {
+        // Ignore parse error
+      }
+    });
+    es.addEventListener('matches', (e) => {
+      try {
+        const payload = JSON.parse((e as MessageEvent).data) as {
+          jobId: string;
+          matches: SearchResultEntry[];
+        };
+        const listeners = searchMatchListenersRef.current.get(payload.jobId);
+        if (listeners) {
+          for (const cb of listeners) {
+            cb(payload.matches);
+          }
+        }
+      } catch {
+        // Ignore parse error
+      }
+    });
+    return () => es.close();
+  }, []);
+
+  const registerSearchMatchListener = useCallback(
+    (jobId: string, cb: (matches: SearchResultEntry[]) => void) => {
+      let set = searchMatchListenersRef.current.get(jobId);
+      if (!set) {
+        set = new Set();
+        searchMatchListenersRef.current.set(jobId, set);
+      }
+      set.add(cb);
+      return () => {
+        const current = searchMatchListenersRef.current.get(jobId);
+        if (!current) return;
+        current.delete(cb);
+        if (current.size === 0) {
+          searchMatchListenersRef.current.delete(jobId);
+        }
+      };
+    },
+    []
+  );
+
+  const handleSearchStarted = useCallback((job: SearchJob) => {
+    setTransfersExpanded(true);
+    setSearchJobs((prev) => (prev.some((j) => j.id === job.id) ? prev : [job, ...prev]));
+  }, []);
+
+  const handleCancelSearch = useCallback((id: string) => {
+    void api.cancelSearch(id).catch(() => {});
+  }, []);
+
+  const handleClearCompletedActivities = useCallback(() => {
+    void Promise.all([
+      api.clearCompletedTransfers().catch(() => {}),
+      api.clearCompletedSearches().catch(() => {}),
+    ]);
+  }, []);
+
+  const sessionsMap = useMemo(() => {
+    const m = new Map<string, SessionInfo>();
+    for (const s of sessions) m.set(s.sessionId, s);
+    return m;
+  }, [sessions]);
+
+  const activePrimaryTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) || tabs[0],
+    [tabs, activeTabId]
+  );
+
+  const focusedTab = focusedPane === 'secondary' && splitEnabled ? secondaryTab : activePrimaryTab;
+  const focusedSelectedPaths =
+    focusedPane === 'secondary' && splitEnabled ? selectedSecondary : selectedPrimary;
+
+  const updatePrimaryTab = useCallback(
+    (patch: Partial<WorkspaceTab>) => {
+      setTabs((prev) =>
+        prev.map((t) => (t.id === activePrimaryTab.id ? { ...t, ...patch } : t))
+      );
+    },
+    [activePrimaryTab.id]
+  );
+
+  const updateSecondaryTab = useCallback((patch: Partial<WorkspaceTab>) => {
+    setSecondaryTab((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const navigatePane = useCallback(
+    (pane: 'primary' | 'secondary', nextPath: string, nextSessionId?: string) => {
+      const apply = (tab: WorkspaceTab): WorkspaceTab => {
+        const sessId = nextSessionId ?? tab.sessionId;
+        if (sessId === tab.sessionId && nextPath === tab.path) return tab;
+        const baseHistory =
+          sessId === tab.sessionId ? tab.history.slice(0, tab.historyIndex + 1) : [];
+        const history = [...baseHistory, nextPath];
+        return {
+          ...tab,
+          sessionId: sessId,
+          path: nextPath,
+          history,
+          historyIndex: history.length - 1,
+          searchQuery: '',
+        };
+      };
+
+      if (pane === 'secondary') {
+        setSecondaryTab(apply);
+        setSelectedSecondary([]);
+      } else {
+        setTabs((prev) => prev.map((t) => (t.id === activePrimaryTab.id ? apply(t) : t)));
+        setSelectedPrimary([]);
+      }
+    },
+    [activePrimaryTab.id]
+  );
+
+  const goHistory = useCallback(
+    (pane: 'primary' | 'secondary', delta: -1 | 1) => {
+      const apply = (tab: WorkspaceTab): WorkspaceTab => {
+        const nextIdx = tab.historyIndex + delta;
+        if (nextIdx < 0 || nextIdx >= tab.history.length) return tab;
+        return {
+          ...tab,
+          historyIndex: nextIdx,
+          path: tab.history[nextIdx],
+          searchQuery: '',
+        };
+      };
+      if (pane === 'secondary') {
+        setSecondaryTab(apply);
+        setSelectedSecondary([]);
+      } else {
+        setTabs((prev) => prev.map((t) => (t.id === activePrimaryTab.id ? apply(t) : t)));
+        setSelectedPrimary([]);
+      }
+    },
+    [activePrimaryTab.id]
+  );
+
+  const openSessionInFocusedPane = useCallback(
+    (session: SessionInfo) => {
+      setSessions((prev) =>
+        prev.some((s) => s.sessionId === session.sessionId) ? prev : [...prev, session]
+      );
+      if (focusedPane === 'secondary' && splitEnabled) {
+        navigatePane('secondary', session.homeDir, session.sessionId);
+      } else {
+        const newTab = makeTab(session.sessionId, session.homeDir);
+        setTabs((prev) => [...prev, newTab]);
+        setActiveTabId(newTab.id);
+        setSelectedPrimary([]);
+        setFocusedPane('primary');
+      }
+    },
+    [focusedPane, splitEnabled, navigatePane]
+  );
+
+  const handleConnectPayload = async (payload: ConnectionPayload, saveFirst: boolean) => {
+    setConnectionModal((prev) => ({ ...prev, busy: true, error: null }));
+    try {
+      let effectivePayload = payload;
+      if (saveFirst) {
+        const saved = await api.saveConnection(payload);
+        effectivePayload = { ...payload, id: saved.id };
+        const conns = await api.listConnections();
+        setSavedConnections(conns.saved);
+        setSshConfigConnections(conns.sshConfig);
+      }
+      const res = await api.connectSession(effectivePayload);
+      setConnectionModal({ open: false, profile: null, busy: false, error: null });
+      if (res.status === 'host_key_required') {
+        setHostKeyChallenge({ challenge: res.challenge, busy: false });
+      } else {
+        openSessionInFocusedPane(res.session);
+        notify(t('toast.connected', { label: res.session.label }));
+      }
+    } catch (err) {
+      setConnectionModal((prev) => ({
+        ...prev,
+        busy: false,
+        error: err instanceof Error ? err.message : t('toast.connectFailed'),
+      }));
+    }
+  };
+
+  const handleConnectProfile = async (profile: ConnectionProfile) => {
+    // Reuse existing active session if already connected to the same profile
+    const existing = sessions.find((s) => s.profileId === profile.id);
+    if (existing) {
+      openSessionInFocusedPane(existing);
+      return;
+    }
+
+    setConnectingId(profile.id);
+    try {
+      const res = await api.connectSession({
+        id: profile.id,
+        name: profile.name,
+        host: profile.host,
+        port: profile.port,
+        username: profile.username,
+        authMethod: profile.authMethod,
+        identityFile: profile.identityFile,
+        proxyJump: profile.proxyJump,
+        initialPath: profile.initialPath,
+        forwardAgent: profile.forwardAgent,
+      });
+      if (res.status === 'host_key_required') {
+        setHostKeyChallenge({ challenge: res.challenge, busy: false });
+      } else {
+        openSessionInFocusedPane(res.session);
+        notify(t('toast.connected', { label: res.session.label }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('toast.connectFailed');
+      notify(msg, 'error');
+      // Open connection dialog prefilled so user can supply password/key if needed
+      setConnectionModal({ open: true, profile, busy: false, error: msg });
+    } finally {
+      setConnectingId(null);
+    }
+  };
+
+  const handleResolveHostKey = async (
+    accept: boolean,
+    saveToKnownHosts: boolean,
+    replaceExisting: boolean
+  ) => {
+    if (!hostKeyChallenge) return;
+    setHostKeyChallenge((prev) => (prev ? { ...prev, busy: true } : null));
+    try {
+      const res = await api.resolveHostKey({
+        challengeId: hostKeyChallenge.challenge.challengeId,
+        accept,
+        saveToKnownHosts,
+        replaceExisting,
+      });
+      setHostKeyChallenge(null);
+      if (res.accepted && res.session) {
+        openSessionInFocusedPane(res.session);
+        notify(t('toast.hostKeyVerified', { label: res.session.label }));
+      } else {
+        notify(t('toast.hostKeyRejected'));
+      }
+    } catch (err) {
+      setHostKeyChallenge(null);
+      notify(err instanceof Error ? err.message : t('toast.hostKeyFailed'), 'error');
+    }
+  };
+
+  const handleStartAndConnectSandbox = async () => {
+    setSandboxBusy(true);
+    try {
+      const sb = await api.startSandbox();
+      setSandboxStatus(sb);
+      const existing = sessions.find((s) => s.profileId === sb.profileId);
+      if (existing) {
+        openSessionInFocusedPane(existing);
+        return;
+      }
+      const res = await api.connectSession({
+        id: sb.profileId,
+        name: t('app.sandboxName'),
+        host: sb.host,
+        port: sb.port,
+        username: sb.username,
+        authMethod: 'password',
+      });
+      if (res.status === 'host_key_required') {
+        setHostKeyChallenge({ challenge: res.challenge, busy: false });
+      } else {
+        openSessionInFocusedPane(res.session);
+        notify(t('toast.sandboxConnected', { port: sb.port }));
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.sandboxStartFailed'), 'error');
+    } finally {
+      setSandboxBusy(false);
+    }
+  };
+
+  const handleStopSandbox = async () => {
+    try {
+      // Disconnect any active sandbox sessions
+      for (const s of sessions) {
+        if (s.profileId === sandboxStatus?.profileId) {
+          await api.disconnectSession(s.sessionId);
+        }
+      }
+      const sb = await api.stopSandbox();
+      setSandboxStatus(sb);
+      const sessList = await api.listSessions();
+      setSessions(sessList);
+      notify(t('toast.sandboxStopped'));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.sandboxStopFailed'), 'error');
+    }
+  };
+
+  const handleDisconnectSession = async (sessionId: string) => {
+    await api.disconnectSession(sessionId);
+    const sessList = await api.listSessions();
+    setSessions(sessList);
+    const localHome = systemInfo?.homedir || '/';
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.sessionId === sessionId
+          ? { ...t, sessionId: 'local', path: localHome, history: [localHome], historyIndex: 0 }
+          : t
+      )
+    );
+    if (secondaryTab.sessionId === sessionId) {
+      setSecondaryTab((prev) => ({
+        ...prev,
+        sessionId: 'local',
+        path: localHome,
+        history: [localHome],
+        historyIndex: 0,
+      }));
+    }
+    notify(t('toast.disconnected'));
+  };
+
+  const triggerUpload = useCallback(
+    async (
+      targetSessionId: string,
+      targetDir: string,
+      files: { file: File; relativePath: string }[]
+    ) => {
+      if (files.length === 0) return;
+      const totalBytes = files.reduce((acc, item) => acc + item.file.size, 0);
+      const token = await requestWriteAuthorization({
+        operation: 'upload',
+        sessionId: targetSessionId,
+        targetDir,
+        uploadCount: files.length,
+        uploadBytes: totalBytes,
+        uploadNames: files.slice(0, 8).map((item) => item.relativePath),
+      });
+      if (!token) return;
+      try {
+        setTransfersExpanded(true);
+        await api.uploadFiles({ targetSessionId, targetDir, files, grantToken: token });
+        notify(t('toast.uploadQueued', { count: files.length }));
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t('toast.uploadStartFailed'), 'error');
+      } finally {
+        refreshSafetyStatus();
+      }
+    },
+    [notify, requestWriteAuthorization, refreshSafetyStatus, t]
+  );
+
+  const triggerCopyOrMove = useCallback(
+    async (
+      sourceSessionId: string,
+      sourcePaths: string[],
+      targetSessionId: string,
+      targetDir: string,
+      mode: 'copy' | 'move'
+    ) => {
+      const token = await requestWriteAuthorization({
+        operation: mode,
+        sessionId: targetSessionId,
+        sourceSessionId,
+        paths: sourcePaths,
+        targetDir,
+      });
+      if (!token) return;
+      try {
+        setTransfersExpanded(true);
+        await api.startCopyOrMove({
+          sourceSessionId,
+          sourcePaths,
+          targetSessionId,
+          targetDir,
+          mode,
+          grantToken: token,
+        });
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t('toast.transferStartFailed'), 'error');
+      } finally {
+        refreshSafetyStatus();
+      }
+    },
+    [notify, requestWriteAuthorization, refreshSafetyStatus, t]
+  );
+
+  const handlePasteIntoPane = useCallback(
+    async (pane: 'primary' | 'secondary') => {
+      const targetTab = pane === 'secondary' ? secondaryTab : activePrimaryTab;
+      if (!clipboard || clipboard.paths.length === 0) return;
+      const wasCut = clipboard.mode === 'cut';
+      const token = await requestWriteAuthorization({
+        operation: wasCut ? 'move' : 'copy',
+        sessionId: targetTab.sessionId,
+        sourceSessionId: clipboard.sessionId,
+        paths: clipboard.paths,
+        targetDir: targetTab.path,
+      });
+      if (!token) return;
+      try {
+        setTransfersExpanded(true);
+        await api.startCopyOrMove({
+          sourceSessionId: clipboard.sessionId,
+          sourcePaths: clipboard.paths,
+          targetSessionId: targetTab.sessionId,
+          targetDir: targetTab.path,
+          mode: wasCut ? 'move' : 'copy',
+          grantToken: token,
+        });
+        if (wasCut) {
+          setClipboard(null);
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t('toast.transferStartFailed'), 'error');
+      } finally {
+        refreshSafetyStatus();
+      }
+    },
+    [clipboard, secondaryTab, activePrimaryTab, requestWriteAuthorization, refreshSafetyStatus, notify, t]
+  );
+
+  const handleCreateNameSubmit = async (name: string) => {
+    if (!namePrompt) return;
+    const { kind, sessionId, parentPath } = namePrompt;
+    setNamePrompt(null);
+    const token = await requestWriteAuthorization({
+      operation: kind === 'folder' ? 'mkdir' : 'create-file',
+      sessionId,
+      parentPath,
+      targetName: name,
+    });
+    if (!token) return;
+    try {
+      if (kind === 'folder') {
+        await api.mkdir(sessionId, parentPath, name, token);
+        notify(t('toast.folderCreated', { name }));
+      } else {
+        await api.createFile(sessionId, parentPath, name, '', token);
+        notify(t('toast.fileCreated', { name }));
+      }
+      setRefreshTick((tick) => tick + 1);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.createFailed'), 'error');
+    } finally {
+      refreshSafetyStatus();
+    }
+  };
+
+  const handleDeleteEntries = useCallback(
+    async (sessionId: string, entries: FileEntry[]) => {
+      if (entries.length === 0) return;
+      const paths = entries.map((e) => e.path);
+      const token = await requestWriteAuthorization({
+        operation: 'delete',
+        sessionId,
+        paths,
+      });
+      if (!token) return;
+      try {
+        await api.deletePaths(sessionId, paths, token);
+        notify(t('toast.deletedItems', { count: entries.length }));
+        setSelectedPrimary([]);
+        setSelectedSecondary([]);
+        setRefreshTick((tick) => tick + 1);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t('toast.deleteFailed'), 'error');
+      } finally {
+        refreshSafetyStatus();
+      }
+    },
+    [requestWriteAuthorization, refreshSafetyStatus, notify, t]
+  );
+
+  const handleRetryTransfer = useCallback(
+    async (jobId: string) => {
+      const job = transfers.find((j) => j.id === jobId);
+      if (!job) return;
+      const op = job.kind === 'upload' ? 'upload' : job.kind === 'move' ? 'move' : 'copy';
+      const token = await requestWriteAuthorization({
+        operation: op,
+        sessionId: job.targetSessionId || 'local',
+        sourceSessionId: job.sourceSessionId,
+        paths: job.sourcePaths ?? (job.sourcePath ? [job.sourcePath] : undefined),
+        targetDir: job.targetPath,
+        uploadCount: op === 'upload' ? job.totalFiles : undefined,
+        uploadBytes: op === 'upload' ? job.totalBytes : undefined,
+      });
+      if (!token) return;
+      try {
+        await api.retryTransfer(jobId, token);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t('toast.transferStartFailed'), 'error');
+      } finally {
+        refreshSafetyStatus();
+      }
+    },
+    [transfers, requestWriteAuthorization, refreshSafetyStatus, notify, t]
+  );
+
+  // Cross-app Paste from OS Clipboard (Finder/Dolphin files, screenshots, or text snippets)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const items = Array.from(e.clipboardData?.items || []);
+      const files: { file: File; relativePath: string }[] = [];
+      for (const item of items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) {
+            const name =
+              f.name && f.name !== 'image.png'
+                ? f.name
+                : `clipboard-${Date.now()}.${f.type.split('/')[1] || 'bin'}`;
+            files.push({ file: f, relativePath: name });
+          }
+        }
+      }
+
+      if (files.length > 0) {
+        e.preventDefault();
+        void triggerUpload(focusedTab.sessionId, focusedTab.path, files);
+        return;
+      }
+
+      if (clipboard && clipboard.paths.length > 0) {
+        e.preventDefault();
+        void handlePasteIntoPane(focusedPane);
+      }
+    };
+
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [focusedTab, focusedPane, clipboard, triggerUpload, handlePasteIntoPane]);
+
+  const handleDownload = useCallback(
+    async (sessionId: string, entries: FileEntry[]) => {
+      try {
+        setTransfersExpanded(true);
+        await api.downloadEntries(sessionId, entries);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t('toast.downloadFailed'), 'error');
+      }
+    },
+    [notify, t]
+  );
+
+  const openFileEntry = useCallback(
+    (sessionId: string, entry: FileEntry, forcedMode?: OpenMode) => {
+      const mode =
+        forcedMode && forcedMode !== 'auto'
+          ? forcedMode
+          : resolveEffectiveOpenMode(entry, preferences);
+      if (mode === 'download') {
+        void handleDownload(sessionId, [entry]);
+        return;
+      }
+      setPreviewTarget({ sessionId, entry, mode });
+    },
+    [preferences, handleDownload]
+  );
+
+  // Global Finder / Dolphin Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+
+      if (
+        inInput ||
+        connectionModal.open ||
+        hostKeyChallenge ||
+        previewTarget ||
+        propertiesTarget ||
+        namePrompt ||
+        writeAuthDialog ||
+        safetyStatusOpen ||
+        settingsModal.open
+      ) {
+        return;
+      }
+
+      const mod = e.metaKey || e.ctrlKey;
+      const paneEntries =
+        focusedPane === 'secondary' && splitEnabled
+          ? secondaryEntriesRef.current
+          : primaryEntriesRef.current;
+      const selectedEntries = paneEntries.filter((item) => focusedSelectedPaths.includes(item.path));
+
+      // ArrowUp / ArrowDown navigation (Finder / Dolphin keyboard selection)
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey && paneEntries.length > 0) {
+        e.preventDefault();
+        const setSel = focusedPane === 'secondary' && splitEnabled ? setSelectedSecondary : setSelectedPrimary;
+        const lastPath = focusedSelectedPaths[focusedSelectedPaths.length - 1];
+        const curIdx = lastPath ? paneEntries.findIndex((item) => item.path === lastPath) : -1;
+        const nextIdx =
+          e.key === 'ArrowDown'
+            ? curIdx < 0
+              ? 0
+              : Math.min(paneEntries.length - 1, curIdx + 1)
+            : curIdx < 0
+              ? paneEntries.length - 1
+              : Math.max(0, curIdx - 1);
+        const nextPath = paneEntries[nextIdx].path;
+        if (e.shiftKey && focusedSelectedPaths.length > 0) {
+          setSel(Array.from(new Set([...focusedSelectedPaths, nextPath])));
+        } else {
+          setSel([nextPath]);
+        }
+        return;
+      }
+
+      if (e.key === 'Enter' && selectedEntries.length === 1) {
+        e.preventDefault();
+        const targetEntry = selectedEntries[0];
+        if (targetEntry.kind === 'directory' || (targetEntry.kind === 'symlink' && targetEntry.symlinkIsDir)) {
+          navigatePane(focusedPane, targetEntry.path);
+        } else {
+          openFileEntry(focusedTab.sessionId, targetEntry);
+        }
+        return;
+      }
+
+      if (e.key === 'F3') {
+        e.preventDefault();
+        setSplitEnabled((v) => !v);
+        return;
+      }
+
+      if (e.key === 'F5' || (mod && e.key.toLowerCase() === 'r')) {
+        e.preventDefault();
+        setRefreshTick((t) => t + 1);
+        return;
+      }
+
+      if (e.key === 'F2' && selectedEntries.length === 1) {
+        e.preventDefault();
+        setRenameSignal((s) => s + 1);
+        return;
+      }
+
+      if (e.key === ' ' && selectedEntries.length === 1 && selectedEntries[0].kind === 'file') {
+        e.preventDefault();
+        openFileEntry(focusedTab.sessionId, selectedEntries[0]);
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        const all = paneEntries.map((item) => item.path);
+        if (focusedPane === 'secondary' && splitEnabled) setSelectedSecondary(all);
+        else setSelectedPrimary(all);
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        setFocusPathSignal((s) => s + 1);
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setFocusSearchSignal((s) => s + 1);
+        return;
+      }
+
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setNamePrompt({
+          kind: 'folder',
+          sessionId: focusedTab.sessionId,
+          parentPath: focusedTab.path,
+        });
+        return;
+      }
+
+      if ((mod && e.shiftKey && e.key === '.') || (e.altKey && e.key === '.')) {
+        e.preventDefault();
+        if (focusedPane === 'secondary' && splitEnabled) {
+          updateSecondaryTab({ showHidden: !secondaryTab.showHidden });
+        } else {
+          updatePrimaryTab({ showHidden: !activePrimaryTab.showHidden });
+        }
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        const nt = makeTab(activePrimaryTab.sessionId, activePrimaryTab.path);
+        setTabs((prev) => [...prev, nt]);
+        setActiveTabId(nt.id);
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'w' && tabs.length > 1) {
+        e.preventDefault();
+        const idx = tabs.findIndex((t) => t.id === activePrimaryTab.id);
+        const remaining = tabs.filter((t) => t.id !== activePrimaryTab.id);
+        setTabs(remaining);
+        setActiveTabId(remaining[Math.max(0, idx - 1)].id);
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'i' && selectedEntries.length === 1) {
+        e.preventDefault();
+        setPropertiesTarget({
+          sessionId: focusedTab.sessionId,
+          entries: selectedEntries,
+          initialTab: 'info',
+        });
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'c' && selectedEntries.length > 0) {
+        e.preventDefault();
+        setClipboard({
+          mode: 'copy',
+          sessionId: focusedTab.sessionId,
+          paths: selectedEntries.map((item) => item.path),
+        });
+        navigator.clipboard
+          ?.writeText(selectedEntries.map((item) => item.path).join('\n'))
+          .catch(() => {});
+        notify(t('toast.copiedItems', { count: selectedEntries.length }));
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'x' && selectedEntries.length > 0) {
+        e.preventDefault();
+        setClipboard({
+          mode: 'cut',
+          sessionId: focusedTab.sessionId,
+          paths: selectedEntries.map((item) => item.path),
+        });
+        notify(t('toast.cutItems', { count: selectedEntries.length }));
+        return;
+      }
+
+      if (
+        (e.key === 'Delete' || (e.metaKey && e.key === 'Backspace')) &&
+        selectedEntries.length > 0
+      ) {
+        e.preventDefault();
+        void handleDeleteEntries(focusedTab.sessionId, selectedEntries);
+        return;
+      }
+
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goHistory(focusedPane, -1);
+      } else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        goHistory(focusedPane, 1);
+      } else if (e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        navigatePane(focusedPane, getParentPath(focusedTab.path));
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    focusedPane,
+    splitEnabled,
+    focusedTab,
+    focusedSelectedPaths,
+    activePrimaryTab,
+    secondaryTab,
+    tabs,
+    connectionModal.open,
+    hostKeyChallenge,
+    previewTarget,
+    propertiesTarget,
+    namePrompt,
+    writeAuthDialog,
+    safetyStatusOpen,
+    settingsModal.open,
+    updatePrimaryTab,
+    updateSecondaryTab,
+    goHistory,
+    navigatePane,
+    openFileEntry,
+    handleDeleteEntries,
+    notify,
+    t,
+  ]);
+
+  const handleChangeLocale = useCallback(
+    (nextLocale: LocaleCode) => {
+      setLocale(nextLocale);
+      setPreferences((prev) => {
+        const next: FileOpenPreferences = { ...prev, locale: nextLocale };
+        api.savePreferences(next).catch(() => {});
+        return next;
+      });
+    },
+    [setLocale]
+  );
+
+  const handleSavePreferences = useCallback(
+    async (nextPrefs: FileOpenPreferences) => {
+      const saved = await api.savePreferences({ ...nextPrefs, locale: nextPrefs.locale ?? locale });
+      setPreferences(saved);
+      notify(t('toast.prefsSaved'));
+    },
+    [notify, t, locale]
+  );
+
+  const handleSetDefaultModeForExt = useCallback(
+    async (ext: string, mode: OpenMode) => {
+      const cleanExt = ext.replace(/^\./, '').toLowerCase();
+      if (!cleanExt) return;
+      const next: FileOpenPreferences = {
+        ...preferences,
+        extensionMap: { ...preferences.extensionMap, [cleanExt]: mode },
+      };
+      try {
+        const saved = await api.savePreferences(next);
+        setPreferences(saved);
+        notify(t('toast.defaultExtSet', { ext: cleanExt }));
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t('toast.defaultExtFailed'), 'error');
+      }
+    },
+    [preferences, notify, t]
+  );
+
+  const handleCopyEntries = (sessionId: string, entries: FileEntry[]) => {
+    setClipboard({ mode: 'copy', sessionId, paths: entries.map((e) => e.path) });
+    navigator.clipboard?.writeText(entries.map((e) => e.path).join('\n')).catch(() => {});
+    notify(t('toast.copiedItems', { count: entries.length }));
+  };
+
+  const handleCutEntries = (sessionId: string, entries: FileEntry[]) => {
+    setClipboard({ mode: 'cut', sessionId, paths: entries.map((e) => e.path) });
+    notify(t('toast.cutItems', { count: entries.length }));
+  };
+
+  const handleResolveConflict = async (id: string, action: ConflictAction, applyToAll: boolean) => {
+    try {
+      await api.resolveConflict(id, action, applyToAll);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t('toast.conflictFailed'), 'error');
+    }
+  };
+
+  return (
+    <div className="h-screen w-screen flex bg-[#F6F7F9] dark:bg-[#101216] text-slate-900 dark:text-slate-100 overflow-hidden">
+      {/* Left Desktop Sidebar */}
+      <Sidebar
+        systemInfo={systemInfo}
+        sessions={sessions}
+        savedConnections={savedConnections}
+        sshConfigConnections={sshConfigConnections}
+        sandboxStatus={sandboxStatus}
+        activeSessionId={focusedTab.sessionId}
+        activePath={focusedTab.path}
+        connectingId={connectingId}
+        sandboxBusy={sandboxBusy}
+        onSelectLocalPath={(p) => navigatePane(focusedPane, p, 'local')}
+        onSelectActiveSession={(sess) => navigatePane(focusedPane, sess.homeDir, sess.sessionId)}
+        onDisconnectSession={(id) => void handleDisconnectSession(id)}
+        onConnectProfile={(profile) => void handleConnectProfile(profile)}
+        onNewConnection={() =>
+          setConnectionModal({ open: true, profile: null, busy: false, error: null })
+        }
+        onEditConnection={(profile) =>
+          setConnectionModal({ open: true, profile, busy: false, error: null })
+        }
+        onDeleteConnection={async (profile) => {
+          try {
+            await api.deleteConnection(profile.id);
+            const conns = await api.listConnections();
+            setSavedConnections(conns.saved);
+            notify(t('toast.connDeleted', { name: profile.name }));
+          } catch (err) {
+            notify(err instanceof Error ? err.message : t('toast.connDeleteFailed'), 'error');
+          }
+        }}
+        onRefreshConnections={async () => {
+          const conns = await api.listConnections();
+          setSavedConnections(conns.saved);
+          setSshConfigConnections(conns.sshConfig);
+          notify(t('toast.reloadedConfigs'));
+        }}
+        onStartAndConnectSandbox={() => void handleStartAndConnectSandbox()}
+        onStopSandbox={() => void handleStopSandbox()}
+      />
+
+      {/* Right Workspace Column */}
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+        <TabBar
+          tabs={tabs}
+          activeTabId={activePrimaryTab.id}
+          sessionsMap={sessionsMap}
+          splitEnabled={splitEnabled}
+          darkMode={darkMode}
+          safetyStatus={safetyStatus}
+          onSelectTab={(id) => {
+            setActiveTabId(id);
+            setSelectedPrimary([]);
+            setFocusedPane('primary');
+          }}
+          onCloseTab={(id) => {
+            if (tabs.length <= 1) return;
+            const idx = tabs.findIndex((t) => t.id === id);
+            const remaining = tabs.filter((t) => t.id !== id);
+            setTabs(remaining);
+            if (activePrimaryTab.id === id) {
+              setActiveTabId(remaining[Math.max(0, idx - 1)].id);
+              setSelectedPrimary([]);
+            }
+          }}
+          onNewTab={() => {
+            const nt = makeTab(activePrimaryTab.sessionId, activePrimaryTab.path);
+            setTabs((prev) => [...prev, nt]);
+            setActiveTabId(nt.id);
+            setSelectedPrimary([]);
+            setFocusedPane('primary');
+          }}
+          onToggleSplit={() => {
+            setSplitEnabled((prev) => {
+              const next = !prev;
+              if (next) {
+                setSecondaryTab(makeTab('local', systemInfo?.homedir || '/'));
+              } else {
+                setFocusedPane('primary');
+              }
+              return next;
+            });
+          }}
+          onToggleTheme={() => setDarkMode((d) => !d)}
+          onChangeLocale={handleChangeLocale}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenSettings={() => setSettingsModal({ open: true, initialTab: 'open-with' })}
+          onOpenSafetyStatus={() => setSafetyStatusOpen(true)}
+        />
+
+        {/* Single or Split Dual-Pane File Viewport */}
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          <FilePane
+            paneId="primary"
+            isFocused={focusedPane === 'primary'}
+            tab={activePrimaryTab}
+            session={sessionsMap.get(activePrimaryTab.sessionId)}
+            refreshTick={refreshTick}
+            selectedPaths={selectedPrimary}
+            cutPaths={
+              clipboard?.mode === 'cut' && clipboard.sessionId === activePrimaryTab.sessionId
+                ? clipboard.paths
+                : []
+            }
+            hasClipboard={Boolean(clipboard && clipboard.paths.length > 0)}
+            focusPathSignal={focusedPane === 'primary' ? focusPathSignal : 0}
+            focusSearchSignal={focusedPane === 'primary' ? focusSearchSignal : 0}
+            renameSignal={focusedPane === 'primary' ? renameSignal : 0}
+            onFocusPane={() => setFocusedPane('primary')}
+            onUpdateTab={updatePrimaryTab}
+            onNavigate={(p) => navigatePane('primary', p)}
+            onGoBack={() => goHistory('primary', -1)}
+            onGoForward={() => goHistory('primary', 1)}
+            onGoUp={() => navigatePane('primary', getParentPath(activePrimaryTab.path))}
+            onSelectPaths={setSelectedPrimary}
+            onOpenPreview={(entry, mode) => openFileEntry(activePrimaryTab.sessionId, entry, mode)}
+            onOpenSettings={() => setSettingsModal({ open: true, initialTab: 'open-with' })}
+            onOpenProperties={(entry) =>
+              setPropertiesTarget({
+                sessionId: activePrimaryTab.sessionId,
+                entries: [entry],
+                initialTab: 'info',
+              })
+            }
+            onOpenChmod={(entries) =>
+              setPropertiesTarget({
+                sessionId: activePrimaryTab.sessionId,
+                entries,
+                initialTab: 'chmod',
+              })
+            }
+            onCopy={(entries) => handleCopyEntries(activePrimaryTab.sessionId, entries)}
+            onCut={(entries) => handleCutEntries(activePrimaryTab.sessionId, entries)}
+            onPaste={() => void handlePasteIntoPane('primary')}
+            onDelete={(entries) => void handleDeleteEntries(activePrimaryTab.sessionId, entries)}
+            onNewFolder={() =>
+              setNamePrompt({
+                kind: 'folder',
+                sessionId: activePrimaryTab.sessionId,
+                parentPath: activePrimaryTab.path,
+              })
+            }
+            onNewFile={() =>
+              setNamePrompt({
+                kind: 'file',
+                sessionId: activePrimaryTab.sessionId,
+                parentPath: activePrimaryTab.path,
+              })
+            }
+            onInternalDrop={(payload: InternalDragPayload, targetDir: string, copyMode: boolean) =>
+              void triggerCopyOrMove(
+                payload.sourceSessionId,
+                payload.sourcePaths,
+                activePrimaryTab.sessionId,
+                targetDir,
+                copyMode ? 'copy' : 'move'
+              )
+            }
+            onUploadFiles={(files, targetDir) =>
+              void triggerUpload(activePrimaryTab.sessionId, targetDir, files)
+            }
+            onDownloadEntries={(entries) =>
+              void handleDownload(activePrimaryTab.sessionId, entries)
+            }
+            onNotify={notify}
+            onEntriesChange={(list) => {
+              primaryEntriesRef.current = list;
+            }}
+            onMutated={() => {
+              setRefreshTick((t) => t + 1);
+              refreshSafetyStatus();
+            }}
+            onRequestWriteAuth={requestWriteAuthorization}
+            searchJobs={searchJobs}
+            onSearchStarted={handleSearchStarted}
+            onCancelSearch={handleCancelSearch}
+            registerSearchMatchListener={registerSearchMatchListener}
+          />
+
+          {splitEnabled && (
+            <div className="flex-1 min-w-0 h-full flex border-l border-slate-200 dark:border-slate-800">
+              <FilePane
+                paneId="secondary"
+                isFocused={focusedPane === 'secondary'}
+                tab={secondaryTab}
+                session={sessionsMap.get(secondaryTab.sessionId)}
+                refreshTick={refreshTick}
+                selectedPaths={selectedSecondary}
+                cutPaths={
+                  clipboard?.mode === 'cut' && clipboard.sessionId === secondaryTab.sessionId
+                    ? clipboard.paths
+                    : []
+                }
+                hasClipboard={Boolean(clipboard && clipboard.paths.length > 0)}
+                focusPathSignal={focusedPane === 'secondary' ? focusPathSignal : 0}
+                focusSearchSignal={focusedPane === 'secondary' ? focusSearchSignal : 0}
+                renameSignal={focusedPane === 'secondary' ? renameSignal : 0}
+                onFocusPane={() => setFocusedPane('secondary')}
+                onUpdateTab={updateSecondaryTab}
+                onNavigate={(p) => navigatePane('secondary', p)}
+                onGoBack={() => goHistory('secondary', -1)}
+                onGoForward={() => goHistory('secondary', 1)}
+                onGoUp={() => navigatePane('secondary', getParentPath(secondaryTab.path))}
+                onSelectPaths={setSelectedSecondary}
+                onOpenPreview={(entry, mode) => openFileEntry(secondaryTab.sessionId, entry, mode)}
+                onOpenSettings={() => setSettingsModal({ open: true, initialTab: 'open-with' })}
+                onOpenProperties={(entry) =>
+                  setPropertiesTarget({
+                    sessionId: secondaryTab.sessionId,
+                    entries: [entry],
+                    initialTab: 'info',
+                  })
+                }
+                onOpenChmod={(entries) =>
+                  setPropertiesTarget({
+                    sessionId: secondaryTab.sessionId,
+                    entries,
+                    initialTab: 'chmod',
+                  })
+                }
+                onCopy={(entries) => handleCopyEntries(secondaryTab.sessionId, entries)}
+                onCut={(entries) => handleCutEntries(secondaryTab.sessionId, entries)}
+                onPaste={() => void handlePasteIntoPane('secondary')}
+                onDelete={(entries) => void handleDeleteEntries(secondaryTab.sessionId, entries)}
+                onNewFolder={() =>
+                  setNamePrompt({
+                    kind: 'folder',
+                    sessionId: secondaryTab.sessionId,
+                    parentPath: secondaryTab.path,
+                  })
+                }
+                onNewFile={() =>
+                  setNamePrompt({
+                    kind: 'file',
+                    sessionId: secondaryTab.sessionId,
+                    parentPath: secondaryTab.path,
+                  })
+                }
+                onInternalDrop={(payload: InternalDragPayload, targetDir: string, copyMode: boolean) =>
+                  void triggerCopyOrMove(
+                    payload.sourceSessionId,
+                    payload.sourcePaths,
+                    secondaryTab.sessionId,
+                    targetDir,
+                    copyMode ? 'copy' : 'move'
+                  )
+                }
+                onUploadFiles={(files, targetDir) =>
+                  void triggerUpload(secondaryTab.sessionId, targetDir, files)
+                }
+                onDownloadEntries={(entries) =>
+                  void handleDownload(secondaryTab.sessionId, entries)
+                }
+                onNotify={notify}
+                onEntriesChange={(list) => {
+                  secondaryEntriesRef.current = list;
+                }}
+                onMutated={() => {
+                  setRefreshTick((t) => t + 1);
+                  refreshSafetyStatus();
+                }}
+                onRequestWriteAuth={requestWriteAuthorization}
+                searchJobs={searchJobs}
+                onSearchStarted={handleSearchStarted}
+                onCancelSearch={handleCancelSearch}
+                registerSearchMatchListener={registerSearchMatchListener}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Unified Activity Queue Drawer (Transfers + Searches) */}
+        <TransferDrawer
+          jobs={transfers}
+          searchJobs={searchJobs}
+          expanded={transfersExpanded}
+          onToggleExpand={() => setTransfersExpanded((e) => !e)}
+          onCancel={(id) => void api.cancelTransfer(id)}
+          onRetry={(id) => void handleRetryTransfer(id)}
+          onCancelSearch={handleCancelSearch}
+          onClearCompleted={handleClearCompletedActivities}
+          onResolveConflict={(id, action, applyToAll) =>
+            void handleResolveConflict(id, action, applyToAll)
+          }
+        />
+      </div>
+
+      {/* Modals */}
+      {connectionModal.open && (
+        <ConnectionModal
+          initialProfile={connectionModal.profile}
+          availableKeys={systemInfo?.sshKeys || []}
+          sshAgentAvailable={Boolean(systemInfo?.sshAgentAvailable)}
+          busy={connectionModal.busy}
+          error={connectionModal.error}
+          onClose={() =>
+            setConnectionModal({ open: false, profile: null, busy: false, error: null })
+          }
+          onSaveOnly={async (payload) => {
+            try {
+              const saved = await api.saveConnection(payload);
+              const conns = await api.listConnections();
+              setSavedConnections(conns.saved);
+              setConnectionModal({ open: false, profile: null, busy: false, error: null });
+              notify(t('toast.connSaved', { name: saved.name }));
+            } catch (err) {
+              setConnectionModal((prev) => ({
+                ...prev,
+                error: err instanceof Error ? err.message : t('toast.fileSaveFailed'),
+              }));
+            }
+          }}
+          onSaveAndConnect={(payload) => void handleConnectPayload(payload, true)}
+        />
+      )}
+
+      {hostKeyChallenge && (
+        <HostKeyModal
+          challenge={hostKeyChallenge.challenge}
+          busy={hostKeyChallenge.busy}
+          onResolve={(accept, save, replace) => void handleResolveHostKey(accept, save, replace)}
+        />
+      )}
+
+      {previewTarget && (
+        <PreviewModal
+          sessionId={previewTarget.sessionId}
+          entry={previewTarget.entry}
+          initialMode={previewTarget.mode}
+          darkMode={darkMode}
+          preferences={preferences}
+          onClose={() => setPreviewTarget(null)}
+          onSaved={() => {
+            setRefreshTick((tick) => tick + 1);
+            refreshSafetyStatus();
+          }}
+          onDownload={(entry) => void handleDownload(previewTarget.sessionId, [entry])}
+          onSetDefaultMode={(ext, mode) => void handleSetDefaultModeForExt(ext, mode)}
+          onOpenSettings={() => setSettingsModal({ open: true, initialTab: 'open-with' })}
+          onNotify={notify}
+          onRequestWriteAuth={requestWriteAuthorization}
+        />
+      )}
+
+      {settingsModal.open && (
+        <SettingsModal
+          preferences={preferences}
+          initialTab={settingsModal.initialTab}
+          onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
+          onChangeLocale={handleChangeLocale}
+          onSavePreferences={handleSavePreferences}
+          onResetDefaults={async () => {
+            await handleSavePreferences({
+              extensionMap: {
+                md: 'markdown',
+                markdown: 'markdown',
+                mdx: 'markdown',
+                ts: 'code',
+                tsx: 'code',
+                js: 'code',
+                jsx: 'code',
+                py: 'code',
+                go: 'code',
+                rs: 'code',
+                sh: 'code',
+                json: 'code',
+                yaml: 'code',
+                yml: 'code',
+                conf: 'code',
+                env: 'editor',
+                txt: 'editor',
+                log: 'code',
+                svg: 'image',
+                png: 'image',
+                jpg: 'image',
+                pdf: 'pdf',
+                mp4: 'media',
+                mp3: 'media',
+              },
+              fallbackTextMode: 'code',
+              locale,
+            });
+          }}
+        />
+      )}
+
+      {propertiesTarget && (
+        <PropertiesModal
+          sessionId={propertiesTarget.sessionId}
+          entries={propertiesTarget.entries}
+          initialTab={propertiesTarget.initialTab}
+          onClose={() => setPropertiesTarget(null)}
+          onUpdated={() => {
+            setRefreshTick((tick) => tick + 1);
+            refreshSafetyStatus();
+          }}
+          onNotify={notify}
+          onRequestWriteAuth={requestWriteAuthorization}
+        />
+      )}
+
+      {namePrompt && (
+        <NamePromptModal
+          title={namePrompt.kind === 'folder' ? t('dialogs.newFolderTitle') : t('dialogs.newFileTitle')}
+          placeholder={
+            namePrompt.kind === 'folder'
+              ? t('dialogs.newFolderPlaceholder')
+              : t('dialogs.newFilePlaceholder')
+          }
+          confirmLabel={t('common.create')}
+          onCancel={() => setNamePrompt(null)}
+          onSubmit={(name) => void handleCreateNameSubmit(name)}
+        />
+      )}
+
+      {safetyStatusOpen && (
+        <SafetyStatusModal
+          status={safetyStatus}
+          onRefresh={refreshSafetyStatus}
+          onRevokeAll={handleRevokeAllSafetyGrants}
+          onClose={() => setSafetyStatusOpen(false)}
+        />
+      )}
+
+      {writeAuthDialog && (
+        <WriteAuthModal
+          request={writeAuthDialog.request}
+          onAuthorized={(token) => {
+            const resolver = writeAuthDialog.resolve;
+            setWriteAuthDialog(null);
+            refreshSafetyStatus();
+            resolver(token);
+          }}
+          onCancel={() => {
+            const resolver = writeAuthDialog.resolve;
+            setWriteAuthDialog(null);
+            refreshSafetyStatus();
+            resolver(null);
+          }}
+        />
+      )}
+
+      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+
+      {/* Subtle Toast Notifications */}
+      {toasts.length > 0 && (
+        <div className="fixed bottom-12 right-4 z-50 flex flex-col gap-1.5 pointer-events-none">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`px-3.5 py-2 rounded-lg text-xs font-medium shadow-lg border ${
+                toast.tone === 'error'
+                  ? 'bg-red-600 text-white border-red-700'
+                  : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-800 dark:border-slate-200'
+              }`}
+            >
+              {toast.text}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

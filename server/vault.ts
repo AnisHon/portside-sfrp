@@ -1,0 +1,298 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { ConnectionPayload, ConnectionProfile, FileOpenPreferences, OpenMode } from '../src/shared/types.js';
+
+interface StoredConnection extends Omit<ConnectionProfile, 'hasSavedPassword' | 'hasSavedPassphrase' | 'hasSavedPrivateKey'> {
+  encryptedPassword?: string;
+  encryptedPassphrase?: string;
+  encryptedPrivateKey?: string;
+}
+
+const CONFIG_DIR = path.join(os.homedir(), '.config', 'portside-sftp');
+const CONNECTIONS_FILE = path.join(CONFIG_DIR, 'connections.json');
+const PREFS_FILE = path.join(CONFIG_DIR, 'preferences.json');
+const KEY_FILE = path.join(CONFIG_DIR, '.vault.key');
+
+const VALID_OPEN_MODES = new Set<OpenMode>([
+  'auto', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'hex', 'download',
+]);
+
+export const DEFAULT_OPEN_PREFERENCES: FileOpenPreferences = {
+  extensionMap: {
+    md: 'markdown',
+    markdown: 'markdown',
+    mdx: 'markdown',
+    ts: 'code',
+    tsx: 'code',
+    js: 'code',
+    jsx: 'code',
+    py: 'code',
+    go: 'code',
+    rs: 'code',
+    sh: 'code',
+    json: 'code',
+    yaml: 'code',
+    yml: 'code',
+    conf: 'code',
+    env: 'editor',
+    txt: 'editor',
+    log: 'code',
+    svg: 'image',
+    png: 'image',
+    jpg: 'image',
+    pdf: 'pdf',
+    mp4: 'media',
+    mp3: 'media',
+  },
+  fallbackTextMode: 'code',
+};
+
+let cachedMasterKey: Buffer | null = null;
+
+function ensureConfigDir(): void {
+  if (!fs.existsSync(CONFIG_DIR)) {
+    fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+function getMasterKey(): Buffer {
+  if (cachedMasterKey) return cachedMasterKey;
+
+  const envSecret = process.env.PORTSIDE_VAULT_KEY?.trim();
+  if (envSecret && envSecret.length >= 8) {
+    cachedMasterKey = crypto.scryptSync(envSecret, 'portside-sftp-vault-v1', 32);
+    return cachedMasterKey;
+  }
+
+  ensureConfigDir();
+  if (fs.existsSync(KEY_FILE)) {
+    try {
+      const hex = fs.readFileSync(KEY_FILE, 'utf8').trim();
+      if (/^[a-f0-9]{64}$/i.test(hex)) {
+        cachedMasterKey = Buffer.from(hex, 'hex');
+        return cachedMasterKey;
+      }
+    } catch {
+      // Fall through to regenerate
+    }
+  }
+
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(KEY_FILE, key.toString('hex'), { mode: 0o600 });
+  try {
+    fs.chmodSync(KEY_FILE, 0o600);
+  } catch {
+    // Ignore on filesystems that don't support chmod
+  }
+  cachedMasterKey = key;
+  return cachedMasterKey;
+}
+
+export function encryptSecret(plaintext: string): string {
+  const key = getMasterKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+export function decryptSecret(ciphertext?: string): string | undefined {
+  if (!ciphertext || !ciphertext.startsWith('v1:')) return undefined;
+  const parts = ciphertext.split(':');
+  if (parts.length !== 4) return undefined;
+  try {
+    const key = getMasterKey();
+    const iv = Buffer.from(parts[1], 'base64');
+    const tag = Buffer.from(parts[2], 'base64');
+    const data = Buffer.from(parts[3], 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+function readRawConnections(): StoredConnection[] {
+  ensureConfigDir();
+  if (!fs.existsSync(CONNECTIONS_FILE)) {
+    return [];
+  }
+  try {
+    const raw = fs.readFileSync(CONNECTIONS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRawConnections(list: StoredConnection[]): void {
+  ensureConfigDir();
+  fs.writeFileSync(CONNECTIONS_FILE, JSON.stringify(list, null, 2), { mode: 0o600 });
+  try {
+    fs.chmodSync(CONNECTIONS_FILE, 0o600);
+  } catch {
+    // Ignore
+  }
+}
+
+function toPublicProfile(item: StoredConnection): ConnectionProfile {
+  return {
+    id: item.id,
+    name: item.name,
+    host: item.host,
+    port: item.port,
+    username: item.username,
+    authMethod: item.authMethod,
+    identityFile: item.identityFile,
+    proxyJump: item.proxyJump,
+    initialPath: item.initialPath,
+    forwardAgent: item.forwardAgent,
+    source: 'saved',
+    hasSavedPassword: Boolean(item.encryptedPassword),
+    hasSavedPassphrase: Boolean(item.encryptedPassphrase),
+    hasSavedPrivateKey: Boolean(item.encryptedPrivateKey),
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+export function listSavedConnections(): ConnectionProfile[] {
+  return readRawConnections().map(toPublicProfile);
+}
+
+export function getSavedConnectionSecrets(id: string): {
+  profile: ConnectionProfile;
+  password?: string;
+  passphrase?: string;
+  privateKey?: string;
+} | null {
+  const found = readRawConnections().find((c) => c.id === id);
+  if (!found) return null;
+  return {
+    profile: toPublicProfile(found),
+    password: decryptSecret(found.encryptedPassword),
+    passphrase: decryptSecret(found.encryptedPassphrase),
+    privateKey: decryptSecret(found.encryptedPrivateKey),
+  };
+}
+
+export function saveConnection(payload: ConnectionPayload): ConnectionProfile {
+  const list = readRawConnections();
+  const now = Date.now();
+  const existingIdx = payload.id ? list.findIndex((c) => c.id === payload.id) : -1;
+  const existing = existingIdx >= 0 ? list[existingIdx] : undefined;
+
+  const id = existing?.id ?? `conn-${crypto.randomUUID()}`;
+  const saveCreds = payload.saveCredentials !== false;
+
+  let encryptedPassword = existing?.encryptedPassword;
+  if (payload.clearSavedPassword) {
+    encryptedPassword = undefined;
+  } else if (saveCreds && payload.password) {
+    encryptedPassword = encryptSecret(payload.password);
+  }
+
+  let encryptedPassphrase = existing?.encryptedPassphrase;
+  if (payload.clearSavedPassphrase) {
+    encryptedPassphrase = undefined;
+  } else if (saveCreds && payload.passphrase) {
+    encryptedPassphrase = encryptSecret(payload.passphrase);
+  }
+
+  let encryptedPrivateKey = existing?.encryptedPrivateKey;
+  if (saveCreds && payload.privateKey && payload.privateKey.trim().length > 0) {
+    encryptedPrivateKey = encryptSecret(payload.privateKey.trim());
+  }
+
+  const record: StoredConnection = {
+    id,
+    name: payload.name.trim() || `${payload.username}@${payload.host}`,
+    host: payload.host.trim(),
+    port: Number.isInteger(payload.port) && payload.port >= 1 && payload.port <= 65535 ? payload.port : 22,
+    username: payload.username.trim(),
+    authMethod: payload.authMethod || 'auto',
+    identityFile: payload.identityFile?.trim() || undefined,
+    proxyJump: payload.proxyJump?.trim() || undefined,
+    initialPath: payload.initialPath?.trim() || undefined,
+    forwardAgent: Boolean(payload.forwardAgent),
+    source: 'saved',
+    encryptedPassword,
+    encryptedPassphrase,
+    encryptedPrivateKey,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+
+  if (existingIdx >= 0) {
+    list[existingIdx] = record;
+  } else {
+    list.unshift(record);
+  }
+  writeRawConnections(list);
+  return toPublicProfile(record);
+}
+
+export function deleteSavedConnection(id: string): boolean {
+  const list = readRawConnections();
+  const next = list.filter((c) => c.id !== id);
+  if (next.length === list.length) return false;
+  writeRawConnections(next);
+  return true;
+}
+
+export function getFileOpenPreferences(): FileOpenPreferences {
+  ensureConfigDir();
+  if (!fs.existsSync(PREFS_FILE)) {
+    return {
+      extensionMap: { ...DEFAULT_OPEN_PREFERENCES.extensionMap },
+      fallbackTextMode: DEFAULT_OPEN_PREFERENCES.fallbackTextMode,
+    };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8')) as Partial<FileOpenPreferences>;
+    const cleanMap: Record<string, OpenMode> = { ...DEFAULT_OPEN_PREFERENCES.extensionMap };
+    if (raw.extensionMap && typeof raw.extensionMap === 'object') {
+      for (const [ext, mode] of Object.entries(raw.extensionMap)) {
+        const cleanExt = ext.replace(/^\./, '').trim().toLowerCase();
+        if (cleanExt && VALID_OPEN_MODES.has(mode as OpenMode)) {
+          cleanMap[cleanExt] = mode as OpenMode;
+        }
+      }
+    }
+    return {
+      extensionMap: cleanMap,
+      fallbackTextMode: raw.fallbackTextMode === 'editor' ? 'editor' : 'code',
+      locale: raw.locale === 'en' || raw.locale === 'zh-CN' ? raw.locale : undefined,
+    };
+  } catch {
+    return {
+      extensionMap: { ...DEFAULT_OPEN_PREFERENCES.extensionMap },
+      fallbackTextMode: DEFAULT_OPEN_PREFERENCES.fallbackTextMode,
+    };
+  }
+}
+
+export function saveFileOpenPreferences(prefs: FileOpenPreferences): FileOpenPreferences {
+  ensureConfigDir();
+  const cleanMap: Record<string, OpenMode> = {};
+  if (prefs.extensionMap && typeof prefs.extensionMap === 'object') {
+    for (const [ext, mode] of Object.entries(prefs.extensionMap)) {
+      const cleanExt = ext.replace(/^\./, '').trim().toLowerCase();
+      if (cleanExt && VALID_OPEN_MODES.has(mode)) {
+        cleanMap[cleanExt] = mode;
+      }
+    }
+  }
+  const normalized: FileOpenPreferences = {
+    extensionMap: cleanMap,
+    fallbackTextMode: prefs.fallbackTextMode === 'editor' ? 'editor' : 'code',
+    ...(prefs.locale === 'en' || prefs.locale === 'zh-CN' ? { locale: prefs.locale } : {}),
+  };
+  fs.writeFileSync(PREFS_FILE, JSON.stringify(normalized, null, 2), { mode: 0o600 });
+  return normalized;
+}

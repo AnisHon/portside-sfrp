@@ -1,0 +1,304 @@
+export type AuthMethod = 'password' | 'key' | 'agent' | 'auto';
+
+export interface ConnectionProfile {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authMethod: AuthMethod;
+  identityFile?: string;
+  proxyJump?: string;
+  initialPath?: string;
+  forwardAgent?: boolean;
+  source: 'saved' | 'ssh-config' | 'sandbox';
+  hasSavedPassword?: boolean;
+  hasSavedPassphrase?: boolean;
+  hasSavedPrivateKey?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface ConnectionPayload {
+  id?: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authMethod: AuthMethod;
+  password?: string;
+  identityFile?: string;
+  privateKey?: string;
+  passphrase?: string;
+  proxyJump?: string;
+  initialPath?: string;
+  forwardAgent?: boolean;
+  saveCredentials?: boolean;
+  clearSavedPassword?: boolean;
+  clearSavedPassphrase?: boolean;
+}
+
+export interface SessionInfo {
+  sessionId: string;
+  type: 'local' | 'sftp';
+  label: string;
+  host: string;
+  port?: number;
+  username?: string;
+  homeDir: string;
+  platform?: string;
+  connectedAt: number;
+  profileId?: string;
+}
+
+export interface HostKeyChallenge {
+  challengeId: string;
+  host: string;
+  port: number;
+  algorithm: string;
+  fingerprint: string;
+  status: 'unknown' | 'mismatch';
+  previousFingerprint?: string;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: 'directory' | 'file' | 'symlink';
+  symlinkTarget?: string;
+  symlinkIsDir?: boolean;
+  size: number;
+  mtime: number; // ms epoch
+  atime: number; // ms epoch
+  mode: number; // full stat mode
+  permissions: string; // e.g. rwxr-xr-x
+  octal: string; // e.g. 0755
+  uid: number;
+  gid: number;
+  hidden: boolean;
+  extension: string;
+  mimeType: string;
+}
+
+export interface FileProperties extends FileEntry {
+  ownerName?: string;
+  groupName?: string;
+  sha256?: string;
+  itemCount?: number;
+}
+
+export type ConflictAction = 'overwrite' | 'skip' | 'rename';
+
+export interface TransferConflict {
+  sourcePath: string;
+  targetPath: string;
+  fileName: string;
+  sourceSize: number;
+  targetSize: number;
+  targetMtime: number;
+}
+
+export interface TransferJob {
+  id: string;
+  kind: 'upload' | 'download' | 'copy' | 'move';
+  label: string;
+  sourceLabel: string;
+  targetLabel: string;
+  sourceSessionId?: string;
+  targetSessionId?: string;
+  sourcePath?: string;
+  sourcePaths?: string[];
+  targetPath: string;
+  status: 'queued' | 'running' | 'conflict' | 'completed' | 'failed' | 'cancelled';
+  bytesTransferred: number;
+  totalBytes: number;
+  filesCompleted: number;
+  totalFiles: number;
+  currentFile?: string;
+  speedBps: number;
+  etaSeconds: number | null;
+  error?: string;
+  conflict?: TransferConflict;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type OpenMode =
+  | 'auto'
+  | 'markdown'
+  | 'code'
+  | 'editor'
+  | 'image'
+  | 'media'
+  | 'pdf'
+  | 'hex'
+  | 'download';
+
+export type LocaleCode = 'en' | 'zh-CN';
+
+export interface FileOpenPreferences {
+  extensionMap: Record<string, OpenMode>;
+  fallbackTextMode: 'code' | 'editor';
+  locale?: LocaleCode;
+}
+
+export type PreviewPolicy = 'load' | 'confirm' | 'reject';
+
+export interface PreviewResponse {
+  kind: 'text' | 'markdown' | 'image' | 'audio' | 'video' | 'pdf' | 'binary';
+  policy: PreviewPolicy;
+  mimeType: string;
+  size: number;
+  truncated: boolean;
+  editable: boolean;
+  language?: string;
+  content?: string;
+  hexPreview?: string;
+  streamUrl?: string;
+  chunked?: boolean;
+  loadedBytes?: number;
+  nextOffset?: number;
+  hasMore?: boolean;
+  chunkSize?: number;
+  confirmThreshold?: number;
+  hardLimit?: number;
+  streaming?: boolean;
+}
+
+export interface PreviewChunkResponse {
+  offset: number;
+  nextOffset: number;
+  bytesRead: number;
+  totalSize: number;
+  hasMore: boolean;
+  content?: string;
+  hexPreview?: string;
+}
+
+export interface SearchResultEntry extends FileEntry {
+  relativePath: string;
+}
+
+export interface SearchJob {
+  id: string;
+  sessionId: string;
+  sessionLabel: string;
+  basePath: string;
+  query: string;
+  includeHidden: boolean;
+  status: 'running' | 'completed' | 'cancelled' | 'failed';
+  dirsScanned: number;
+  filesScanned: number;
+  matchesFound: number;
+  currentDir: string;
+  truncated: boolean;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number;
+}
+
+export interface SandboxStatus {
+  running: boolean;
+  host: string;
+  port: number;
+  username: string;
+  fingerprint: string;
+  rootDir: string;
+  profileId: string;
+}
+
+export interface SystemInfo {
+  platform: string;
+  homedir: string;
+  username: string;
+  sshAgentAvailable: boolean;
+  sshConfigPath: string;
+  knownHostsPath: string;
+  sshKeys: string[];
+  quickPaths: { key?: string; label: string; path: string }[];
+}
+
+export type WriteOperation =
+  | 'delete'
+  | 'write'
+  | 'create-file'
+  | 'mkdir'
+  | 'rename'
+  | 'chmod'
+  | 'copy'
+  | 'move'
+  | 'upload';
+
+export interface SafetyTargetPreview {
+  canonicalPath: string;
+  kind: 'file' | 'directory' | 'symlink' | 'new';
+  size?: number;
+  symlinkTarget?: string;
+  blockedReason?: string;
+}
+
+export interface SafetyPrepareRequest {
+  operation: WriteOperation;
+  sessionId: string;
+  sourceSessionId?: string;
+  paths?: string[];
+  parentPath?: string;
+  targetDir?: string;
+  targetName?: string;
+  mode?: string;
+  recursive?: boolean;
+  uploadCount?: number;
+  uploadBytes?: number;
+  uploadNames?: string[];
+}
+
+export interface SafetyPrepareResponse {
+  prepareId: string;
+  operation: WriteOperation;
+  sessionId: string;
+  sessionLabel: string;
+  sourceSessionId?: string;
+  sourceSessionLabel?: string;
+  targets: SafetyTargetPreview[];
+  destinationPath?: string;
+  requiresDeletePhrase: boolean;
+  blocked: boolean;
+  blockedReason?: string;
+  expiresAt: number;
+  mode?: string;
+  recursive?: boolean;
+  uploadCount?: number;
+  uploadBytes?: number;
+  uploadNames?: string[];
+}
+
+export interface SafetyGrantResponse {
+  token: string;
+  operation: WriteOperation;
+  expiresAt: number;
+}
+
+export interface SafetyAuditEntry {
+  id: string;
+  timestamp: number;
+  operation: WriteOperation | 'revoke-all';
+  sessionLabel: string;
+  paths: string[];
+  outcome: 'authorized' | 'completed' | 'blocked' | 'rejected' | 'revoked';
+  detail?: string;
+}
+
+export interface SafetyStatusResponse {
+  locked: boolean;
+  activeGrantCount: number;
+  activeOperations: {
+    id: string;
+    operation: WriteOperation;
+    sessionLabel: string;
+    paths: string[];
+    startedAt: number;
+  }[];
+  recentAudit: SafetyAuditEntry[];
+}
+
