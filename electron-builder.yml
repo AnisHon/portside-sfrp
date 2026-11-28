@@ -1,17 +1,22 @@
 appId: com.portside.sftp
 productName: Portside SFTP
 copyright: Copyright © 2026 Portside SFTP
+
 directories:
   output: release
+
 files:
   - dist/**/*
   - dist-electron/**/*
   - package.json
   - node_modules/**/*
+
 asar: true
+
 asarUnpack:
   - node_modules/ssh2/**/*
   - node_modules/cpu-features/**/*
+
 mac:
   category: public.app-category.developer-tools
   target:
@@ -23,15 +28,16 @@ mac:
       arch:
         - arm64
         - x64
+
 linux:
   category: Utility;System;FileTools
-  # 仅打包 Linux 通用单文件可执行程序 AppImage（不生成 deb / rpm）
   target:
     - target: AppImage
       arch:
         - x64
         - arm64
   artifactName: Portside-SFTP-${version}-${arch}.AppImage
+
 win:
   target:
     - target: nsis
@@ -40,9 +46,13 @@ win:
     - target: portable
       arch:
         - x64
-  artifactName: Portside-SFTP-${version}-${arch}-${target}.exe
+
 nsis:
+  artifactName: Portside-SFTP-${version}-${arch}-setup.exe
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+
+portable:
+  artifactName: Portside-SFTP-${version}-${arch}-portable.exe
