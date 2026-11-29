@@ -9,6 +9,26 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'katex-woff2-only',
+        apply: 'build',
+        generateBundle(_options, bundle) {
+          // Modern browsers & Electron Chromium support woff2 natively; drop legacy KaTeX woff/ttf duplicates (~780 KB saved)
+          for (const [fileName, output] of Object.entries(bundle)) {
+            if (fileName.endsWith('.css') && output.type === 'asset' && typeof output.source === 'string') {
+              output.source = output.source.replace(
+                /,url\([^)]*KaTeX_[^)]*\.woff\)\s*format\(["']woff["']\),url\([^)]*KaTeX_[^)]*\.ttf\)\s*format\(["']truetype["']\)/g,
+                ''
+              );
+            }
+          }
+          for (const fileName of Object.keys(bundle)) {
+            if (/KaTeX_.*\.(woff|ttf)$/i.test(fileName)) {
+              delete bundle[fileName];
+            }
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -28,6 +48,9 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      sourcemap: false,
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

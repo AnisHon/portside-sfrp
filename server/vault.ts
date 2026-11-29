@@ -2,7 +2,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ConnectionPayload, ConnectionProfile, FileOpenPreferences, OpenMode } from '../src/shared/types.js';
+import type {
+  ConnectionPayload,
+  ConnectionProfile,
+  DefaultConflictPolicy,
+  FileOpenPreferences,
+  OpenMode,
+  RowDensity,
+  ShortcutActionId,
+  ThemeMode,
+} from '../src/shared/types.ts';
 
 interface StoredConnection extends Omit<ConnectionProfile, 'hasSavedPassword' | 'hasSavedPassphrase' | 'hasSavedPrivateKey'> {
   encryptedPassword?: string;
@@ -16,7 +25,16 @@ const PREFS_FILE = path.join(CONFIG_DIR, 'preferences.json');
 const KEY_FILE = path.join(CONFIG_DIR, '.vault.key');
 
 const VALID_OPEN_MODES = new Set<OpenMode>([
-  'auto', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'hex', 'download',
+  'auto', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'archive', 'hex', 'download',
+]);
+
+const VALID_THEMES = new Set<ThemeMode>(['light', 'dark', 'system']);
+const VALID_DENSITIES = new Set<RowDensity>(['comfortable', 'compact']);
+const VALID_CONFLICT_POLICIES = new Set<DefaultConflictPolicy>(['ask', 'overwrite', 'skip', 'rename']);
+const VALID_SHORTCUT_IDS = new Set<ShortcutActionId>([
+  'quickLook', 'rename', 'newFolder', 'copy', 'cut', 'selectAll', 'delete',
+  'toggleHidden', 'focusPath', 'focusSearch', 'newTab', 'closeTab', 'toggleSplit',
+  'refresh', 'properties', 'goBack', 'goForward', 'goUp', 'openSettings',
 ]);
 
 export const DEFAULT_OPEN_PREFERENCES: FileOpenPreferences = {
@@ -45,8 +63,26 @@ export const DEFAULT_OPEN_PREFERENCES: FileOpenPreferences = {
     pdf: 'pdf',
     mp4: 'media',
     mp3: 'media',
+    zip: 'archive',
+    jar: 'archive',
+    whl: 'archive',
+    tar: 'archive',
+    tgz: 'archive',
+    gz: 'archive',
+    bz2: 'archive',
+    xz: 'archive',
+    '7z': 'archive',
+    rar: 'archive',
   },
   fallbackTextMode: 'code',
+  theme: 'system',
+  showSandboxServer: false,
+  rowDensity: 'comfortable',
+  defaultViewMode: 'list',
+  defaultShowHidden: false,
+  defaultConflictPolicy: 'ask',
+  springLoadedDelayMs: 800,
+  shortcuts: {},
 };
 
 let cachedMasterKey: Buffer | null = null;
@@ -245,12 +281,36 @@ export function deleteSavedConnection(id: string): boolean {
   return true;
 }
 
+function sanitizeShortcuts(
+  raw: unknown
+): Partial<Record<ShortcutActionId, string>> {
+  const clean: Partial<Record<ShortcutActionId, string>> = {};
+  if (!raw || typeof raw !== 'object') return clean;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (VALID_SHORTCUT_IDS.has(key as ShortcutActionId) && typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed.length > 0 && trimmed.length <= 48) {
+        clean[key as ShortcutActionId] = trimmed;
+      }
+    }
+  }
+  return clean;
+}
+
+function sanitizeSpringDelay(val: unknown): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 800;
+  if (num <= 0) return 0;
+  return Math.min(3000, Math.max(250, Math.round(num)));
+}
+
 export function getFileOpenPreferences(): FileOpenPreferences {
   ensureConfigDir();
   if (!fs.existsSync(PREFS_FILE)) {
     return {
+      ...DEFAULT_OPEN_PREFERENCES,
       extensionMap: { ...DEFAULT_OPEN_PREFERENCES.extensionMap },
-      fallbackTextMode: DEFAULT_OPEN_PREFERENCES.fallbackTextMode,
+      shortcuts: {},
     };
   }
   try {
@@ -268,11 +328,24 @@ export function getFileOpenPreferences(): FileOpenPreferences {
       extensionMap: cleanMap,
       fallbackTextMode: raw.fallbackTextMode === 'editor' ? 'editor' : 'code',
       locale: raw.locale === 'en' || raw.locale === 'zh-CN' ? raw.locale : undefined,
+      theme: raw.theme && VALID_THEMES.has(raw.theme) ? raw.theme : 'system',
+      showSandboxServer: Boolean(raw.showSandboxServer),
+      rowDensity: raw.rowDensity && VALID_DENSITIES.has(raw.rowDensity) ? raw.rowDensity : 'comfortable',
+      defaultViewMode: raw.defaultViewMode === 'grid' ? 'grid' : 'list',
+      defaultShowHidden: Boolean(raw.defaultShowHidden),
+      defaultConflictPolicy:
+        raw.defaultConflictPolicy && VALID_CONFLICT_POLICIES.has(raw.defaultConflictPolicy)
+          ? raw.defaultConflictPolicy
+          : 'ask',
+      springLoadedDelayMs:
+        raw.springLoadedDelayMs !== undefined ? sanitizeSpringDelay(raw.springLoadedDelayMs) : 800,
+      shortcuts: sanitizeShortcuts(raw.shortcuts),
     };
   } catch {
     return {
+      ...DEFAULT_OPEN_PREFERENCES,
       extensionMap: { ...DEFAULT_OPEN_PREFERENCES.extensionMap },
-      fallbackTextMode: DEFAULT_OPEN_PREFERENCES.fallbackTextMode,
+      shortcuts: {},
     };
   }
 }
@@ -292,6 +365,18 @@ export function saveFileOpenPreferences(prefs: FileOpenPreferences): FileOpenPre
     extensionMap: cleanMap,
     fallbackTextMode: prefs.fallbackTextMode === 'editor' ? 'editor' : 'code',
     ...(prefs.locale === 'en' || prefs.locale === 'zh-CN' ? { locale: prefs.locale } : {}),
+    theme: prefs.theme && VALID_THEMES.has(prefs.theme) ? prefs.theme : 'system',
+    showSandboxServer: Boolean(prefs.showSandboxServer),
+    rowDensity: prefs.rowDensity && VALID_DENSITIES.has(prefs.rowDensity) ? prefs.rowDensity : 'comfortable',
+    defaultViewMode: prefs.defaultViewMode === 'grid' ? 'grid' : 'list',
+    defaultShowHidden: Boolean(prefs.defaultShowHidden),
+    defaultConflictPolicy:
+      prefs.defaultConflictPolicy && VALID_CONFLICT_POLICIES.has(prefs.defaultConflictPolicy)
+        ? prefs.defaultConflictPolicy
+        : 'ask',
+    springLoadedDelayMs:
+      prefs.springLoadedDelayMs !== undefined ? sanitizeSpringDelay(prefs.springLoadedDelayMs) : 800,
+    shortcuts: sanitizeShortcuts(prefs.shortcuts),
   };
   fs.writeFileSync(PREFS_FILE, JSON.stringify(normalized, null, 2), { mode: 0o600 });
   return normalized;

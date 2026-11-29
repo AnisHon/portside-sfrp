@@ -90,7 +90,7 @@ function waitForBackend(url: string, timeoutMs = 15000): Promise<void> {
 async function startEmbeddedBackend(): Promise<string> {
   const port = await findFreePort();
   const appRoot = app.getAppPath();
-  const serverScript = path.join(appRoot, 'dist-electron', 'server.mjs');
+  const serverScript = path.join(appRoot, 'dist-electron', 'server.cjs');
   const distDir = path.join(appRoot, 'dist');
 
   serverProcess = fork(serverScript, [], {

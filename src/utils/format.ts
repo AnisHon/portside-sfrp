@@ -142,9 +142,30 @@ export function getOpenModeOptions(t: TranslateFn): OpenModeOption[] {
     { id: 'image', label: t('openModes.imageLabel'), shortLabel: t('openModes.imageShort'), description: t('openModes.imageDesc') },
     { id: 'media', label: t('openModes.mediaLabel'), shortLabel: t('openModes.mediaShort'), description: t('openModes.mediaDesc') },
     { id: 'pdf', label: t('openModes.pdfLabel'), shortLabel: t('openModes.pdfShort'), description: t('openModes.pdfDesc') },
+    { id: 'archive', label: t('openModes.archiveLabel'), shortLabel: t('openModes.archiveShort'), description: t('openModes.archiveDesc') },
     { id: 'hex', label: t('openModes.hexLabel'), shortLabel: t('openModes.hexShort'), description: t('openModes.hexDesc') },
     { id: 'download', label: t('openModes.downloadLabel'), shortLabel: t('openModes.downloadShort'), description: t('openModes.downloadDesc') },
   ];
+}
+
+export function isArchiveEntryName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith('.zip') ||
+    lower.endsWith('.jar') ||
+    lower.endsWith('.whl') ||
+    lower.endsWith('.apk') ||
+    lower.endsWith('.epub') ||
+    lower.endsWith('.tar') ||
+    lower.endsWith('.tgz') ||
+    lower.endsWith('.tar.gz') ||
+    lower.endsWith('.tar.bz2') ||
+    lower.endsWith('.tbz2') ||
+    lower.endsWith('.tar.xz') ||
+    lower.endsWith('.txz') ||
+    lower.endsWith('.7z') ||
+    lower.endsWith('.rar')
+  );
 }
 
 export function resolveEffectiveOpenMode(
@@ -156,6 +177,7 @@ export function resolveEffectiveOpenMode(
   if (configured && configured !== 'auto') {
     return configured;
   }
+  if (isArchiveEntryName(entry.name)) return 'archive';
   if (['md', 'markdown', 'mdx'].includes(ext)) return 'markdown';
   if (entry.mimeType.startsWith('image/')) return 'image';
   if (entry.mimeType.startsWith('audio/') || entry.mimeType.startsWith('video/')) return 'media';

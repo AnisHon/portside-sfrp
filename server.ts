@@ -1,17 +1,20 @@
 import 'dotenv/config';
 import fs from 'node:fs';
 import http from 'node:http';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import type { Archiver } from 'archiver';
+import { type Archiver, ZipArchive } from 'archiver';
 import express from 'express';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
-import { watchDirectorySse } from './server/dirWatcher.js';
+import {
+  createArchiveEntryStream,
+  listArchiveEntries,
+  previewArchiveEntry,
+} from './server/archiveInspector.ts';
+import { watchDirectorySse } from './server/dirWatcher.ts';
 import {
   getKnownHostsPath,
-} from './server/knownHosts.js';
+} from './server/knownHosts.ts';
 import {
   claimWriteGrant,
   getSafetyStatus,
@@ -23,12 +26,12 @@ import {
   runWithWriteGrant,
   strictCanonicalMutationPath,
   WriteLockError,
-} from './server/safetyLock.js';
+} from './server/safetyLock.ts';
 import {
   getSandboxStatus,
   startSandboxSftpServer,
   stopSandboxSftpServer,
-} from './server/sandboxSftp.js';
+} from './server/sandboxSftp.ts';
 import {
   cancelSearchJob,
   cancelSearchesForSession,
@@ -37,7 +40,7 @@ import {
   listSearches,
   registerSearchSseClient,
   startSearchJob,
-} from './server/searchManager.js';
+} from './server/searchManager.ts';
 import {
   chmodPath,
   connectSshSession,
@@ -55,17 +58,19 @@ import {
   PREVIEW_LIMITS,
   previewFile,
   previewFileChunk,
+  reconnectSshSession,
+  registerSessionSseClient,
   renamePath,
   resolveHostKeyChallenge,
   saveFileContent,
   searchDirectory,
   statPath,
-} from './server/sessionManager.js';
+} from './server/sessionManager.ts';
 import {
   getSshConfigPath,
   listAvailableSshKeys,
   parseSshConfig,
-} from './server/sshConfigParser.js';
+} from './server/sshConfigParser.ts';
 import {
   cancelTransfer,
   clearCompletedTransfers,
@@ -77,24 +82,21 @@ import {
   startCopyOrMoveJob,
   startUploadBatchJob,
   trackStreamDownloadJob,
-} from './server/transferManager.js';
+} from './server/transferManager.ts';
 import {
   deleteSavedConnection,
   getFileOpenPreferences,
   listSavedConnections,
   saveConnection,
   saveFileOpenPreferences,
-} from './server/vault.js';
+} from './server/vault.ts';
 import type {
   ConflictAction,
   ConnectionPayload,
   FileOpenPreferences,
   SafetyPrepareRequest,
   SystemInfo,
-} from './src/shared/types.js';
-
-const require = createRequire(import.meta.url);
-const archiver: (format: 'zip', options?: { zlib?: { level?: number } }) => Archiver = require('archiver');
+} from './src/shared/types.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -275,7 +277,11 @@ async function bootstrap() {
     }
   });
 
-  // Active sessions & SSH connect / host key verification
+  // Active sessions & SSH connect / disconnect detection SSE / in-place reconnect / host key verification
+  app.get('/api/sessions/events', (_req, res) => {
+    registerSessionSseClient(res);
+  });
+
   app.get('/api/sessions', (_req, res) => {
     res.json(listActiveSessions());
   });
@@ -284,6 +290,15 @@ async function bootstrap() {
     try {
       const payload = req.body as ConnectionPayload;
       const result = await connectSshSession(payload);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/sessions/:sessionId/reconnect', async (req, res) => {
+    try {
+      const result = await reconnectSshSession(req.params.sessionId);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: getErrorMessage(err) });
@@ -392,7 +407,7 @@ async function bootstrap() {
       const targetPath = String(req.query.path || '');
       const rawMode = String(req.query.mode || 'auto');
       const confirmed = req.query.confirmed === '1' || req.query.confirmed === 'true';
-      const allowedModes = ['auto', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'hex'] as const;
+      const allowedModes = ['auto', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'archive', 'hex'] as const;
       const mode = (allowedModes.includes(rawMode as (typeof allowedModes)[number])
         ? rawMode
         : 'auto') as (typeof allowedModes)[number];
@@ -418,6 +433,77 @@ async function bootstrap() {
       }
       const chunk = await previewFileChunk(sessionId, targetPath, mode, offset, length);
       res.json(chunk);
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Zero-extraction streaming / indexed archive preview & single-entry streaming download
+  app.get('/api/fs/archive/list', async (req, res) => {
+    try {
+      const sessionId = String(req.query.sessionId || 'local');
+      const archivePath = String(req.query.path || '');
+      if (!archivePath) return res.status(400).json({ error: '缺少压缩包路径参数' });
+      const data = await listArchiveEntries(sessionId, archivePath);
+      res.json(data);
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/fs/archive/preview', async (req, res) => {
+    try {
+      const sessionId = String(req.query.sessionId || 'local');
+      const archivePath = String(req.query.path || '');
+      const entryPath = String(req.query.entry || '');
+      if (!archivePath || !entryPath) {
+        return res.status(400).json({ error: '缺少压缩包或成员路径参数' });
+      }
+      const data = await previewArchiveEntry(sessionId, archivePath, entryPath);
+      res.json(data);
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/fs/archive/stream', async (req, res) => {
+    try {
+      const sessionId = String(req.query.sessionId || 'local');
+      const archivePath = String(req.query.path || '');
+      const entryPath = String(req.query.entry || '');
+      const asDownload = req.query.download === '1' || req.query.download === 'true';
+      if (!archivePath || !entryPath) {
+        return res.status(400).json({ error: '缺少压缩包或成员路径参数' });
+      }
+
+      const { stream, name, mimeType, size } = await createArchiveEntryStream(
+        sessionId,
+        archivePath,
+        entryPath
+      );
+      const safeName = sanitizeDownloadFilename(name);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-cache');
+      if (mimeType.includes('svg') || mimeType.includes('html') || mimeType.includes('xml')) {
+        res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      }
+      res.setHeader('Content-Type', mimeType || 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        `${asDownload ? 'attachment' : 'inline'}; filename="${safeName.replace(/[^\x20-\x7E]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(safeName)}`
+      );
+      if (typeof size === 'number' && size >= 0) {
+        res.setHeader('Content-Length', String(size));
+      }
+
+      stream.once('error', (err) => {
+        if (!res.headersSent) res.status(500).json({ error: err.message });
+        else res.end();
+      });
+      res.once('close', () => {
+        if (!res.writableEnded) stream.destroy();
+      });
+      stream.pipe(res);
     } catch (err) {
       res.status(400).json({ error: getErrorMessage(err) });
     }
@@ -579,7 +665,7 @@ async function bootstrap() {
         totalFiles: paths.length,
       });
 
-      const archive = archiver('zip', { zlib: { level: 5 } });
+      const archive = new ZipArchive({ zlib: { level: 5 } });
       archive.on('data', (chunk: Buffer) => tracker.addBytes(chunk.length));
       archive.once('end', () => tracker.complete());
       archive.once('error', (err: Error) => {
@@ -985,6 +1071,7 @@ async function bootstrap() {
   // Mount Vite middleware in development, static dist in production
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {

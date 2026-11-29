@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ssh2 from 'ssh2';
-import type { SandboxStatus } from '../src/shared/types.js';
-import { computeSha256Fingerprint } from './knownHosts.js';
+import type { SandboxStatus } from '../src/shared/types.ts';
+import { computeSha256Fingerprint } from './knownHosts.ts';
 
 const { Server: SshServer, utils: sshUtils } = ssh2;
 const SFTP_STATUS_CODE = sshUtils.sftp.STATUS_CODE;
@@ -15,6 +15,7 @@ export const SANDBOX_PROFILE_ID = 'sandbox-local-sftp';
 
 interface SandboxState {
   server: ssh2.Server | null;
+  clients: Set<ssh2.Connection>;
   port: number;
   username: string;
   password: string;
@@ -24,6 +25,7 @@ interface SandboxState {
 
 const state: SandboxState = {
   server: null,
+  clients: new Set(),
   port: 0,
   username: 'deploy',
   password: '',
@@ -535,6 +537,11 @@ export async function startSandboxSftpServer(): Promise<SandboxStatus> {
   state.fingerprint = pubKeyBuf.length > 0 ? computeSha256Fingerprint(pubKeyBuf) : 'SHA256:ephemeral';
 
   const srv = new SshServer({ hostKeys: [privateKey] }, (client) => {
+    state.clients.add(client);
+    client.once('close', () => {
+      state.clients.delete(client);
+    });
+
     client.on('authentication', (ctx) => {
       if (
         ctx.method === 'password' &&
@@ -548,10 +555,24 @@ export async function startSandboxSftpServer(): Promise<SandboxStatus> {
     });
 
     client.on('ready', () => {
+      client.on('request', (accept, reject, name) => {
+        if ((name as string) === 'keepalive@openssh.com') {
+          accept?.();
+        } else {
+          reject?.();
+        }
+      });
+
       client.on('session', (accept) => {
         const session = accept();
+        session.on('error', () => {
+          // Ignore abrupt session disconnects
+        });
         session.on('sftp', (acceptSftp) => {
           const sftpStream = acceptSftp();
+          sftpStream.on('error', () => {
+            // Ignore abrupt SFTP stream disconnects
+          });
           attachSftpHandler(sftpStream);
         });
       });
@@ -563,8 +584,13 @@ export async function startSandboxSftpServer(): Promise<SandboxStatus> {
   });
 
   await new Promise<void>((resolve, reject) => {
-    srv.once('error', reject);
+    const onInitialError = (err: Error) => reject(err);
+    srv.once('error', onInitialError);
     srv.listen(0, '127.0.0.1', () => {
+      srv.off('error', onInitialError);
+      srv.on('error', () => {
+        // Ignore post-startup server socket errors
+      });
       const addr = srv.address();
       if (addr && typeof addr === 'object') {
         state.port = addr.port;
@@ -584,6 +610,14 @@ export async function stopSandboxSftpServer(): Promise<void> {
   state.server = null;
   state.running = false;
   state.port = 0;
+  for (const client of state.clients) {
+    try {
+      client.end();
+    } catch {
+      // Ignore
+    }
+  }
+  state.clients.clear();
   await new Promise<void>((resolve) => srv.close(() => resolve()));
 }
 

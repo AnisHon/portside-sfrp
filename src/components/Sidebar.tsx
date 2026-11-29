@@ -6,6 +6,7 @@ import {
   HardDrive,
   Home,
   KeyRound,
+  Loader2,
   Play,
   Plus,
   RefreshCw,
@@ -13,6 +14,7 @@ import {
   Square,
   Trash2,
   Unplug,
+  WifiOff,
 } from 'lucide-react';
 import { useState } from 'react';
 import { useI18n } from '../i18n';
@@ -28,8 +30,10 @@ interface SidebarProps {
   activePath: string;
   connectingId: string | null;
   sandboxBusy: boolean;
+  showSandboxServer: boolean;
   onSelectLocalPath: (path: string) => void;
   onSelectActiveSession: (session: SessionInfo) => void;
+  onReconnectSession: (sessionId: string) => void;
   onDisconnectSession: (sessionId: string) => void;
   onConnectProfile: (profile: ConnectionProfile) => void;
   onNewConnection: () => void;
@@ -50,8 +54,10 @@ export function Sidebar({
   activePath,
   connectingId,
   sandboxBusy,
+  showSandboxServer,
   onSelectLocalPath,
   onSelectActiveSession,
+  onReconnectSession,
   onDisconnectSession,
   onConnectProfile,
   onNewConnection,
@@ -132,43 +138,112 @@ export function Sidebar({
               <div className="mt-1 space-y-0.5">
                 {remoteSessions.map((sess) => {
                   const isActive = activeSessionId === sess.sessionId;
+                  const isDisconnected = sess.status === 'disconnected';
+                  const isReconnecting = sess.status === 'reconnecting';
                   return (
                     <div
                       key={sess.sessionId}
-                      className={`group flex items-center gap-2 px-2 py-1.5 rounded-md text-[13px] transition-colors ${
+                      className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[13px] transition-colors ${
                         isActive
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/80'
+                          ? isDisconnected
+                            ? 'bg-amber-600/90 text-white'
+                            : 'bg-blue-600 text-white'
+                          : isDisconnected
+                            ? 'bg-amber-50/90 dark:bg-amber-950/25 border border-amber-300/80 dark:border-amber-800/70 text-amber-900 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-950/45'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/80'
                       }`}
                     >
                       <button
                         type="button"
-                        onClick={() => onSelectActiveSession(sess)}
+                        onClick={() => {
+                          if (isDisconnected) {
+                            onReconnectSession(sess.sessionId);
+                          } else {
+                            onSelectActiveSession(sess);
+                          }
+                        }}
+                        title={isDisconnected ? t('sidebar.clickToReconnect') : undefined}
                         className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
                       >
-                        <Server
-                          size={14}
-                          className={isActive ? 'text-white shrink-0' : 'text-emerald-600 dark:text-emerald-400 shrink-0'}
-                        />
+                        {isReconnecting ? (
+                          <Loader2
+                            size={14}
+                            className={isActive ? 'text-white animate-spin shrink-0' : 'text-amber-500 animate-spin shrink-0'}
+                          />
+                        ) : isDisconnected ? (
+                          <WifiOff
+                            size={14}
+                            className={isActive ? 'text-white shrink-0' : 'text-amber-600 dark:text-amber-400 shrink-0'}
+                          />
+                        ) : (
+                          <Server
+                            size={14}
+                            className={isActive ? 'text-white shrink-0' : 'text-emerald-600 dark:text-emerald-400 shrink-0'}
+                          />
+                        )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium leading-tight">{sess.label}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium leading-tight">{sess.label}</span>
+                            {isDisconnected && (
+                              <span
+                                className={`text-[10px] font-medium px-1.5 py-0.2 rounded shrink-0 ${
+                                  isActive
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200'
+                                }`}
+                              >
+                                {t('sidebar.disconnectedBadge')}
+                              </span>
+                            )}
+                          </div>
                           <div
                             className={`truncate text-[11px] font-mono ${
-                              isActive ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                              isActive
+                                ? isDisconnected
+                                  ? 'text-amber-100'
+                                  : 'text-blue-100'
+                                : isDisconnected
+                                  ? 'text-amber-700 dark:text-amber-300/90'
+                                  : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            {sess.username}@{sess.host}
-                            {sess.port && sess.port !== 22 ? `:${sess.port}` : ''}
+                            {isReconnecting
+                              ? t('sidebar.reconnectingBadge')
+                              : isDisconnected
+                                ? t('sidebar.clickToReconnect')
+                                : `${sess.username}@${sess.host}${sess.port && sess.port !== 22 ? `:${sess.port}` : ''}`}
                           </div>
                         </div>
                       </button>
+
+                      {isDisconnected && (
+                        <button
+                          type="button"
+                          onClick={() => onReconnectSession(sess.sessionId)}
+                          title={t('sidebar.reconnectBtn')}
+                          className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
+                            isActive
+                              ? 'hover:bg-amber-700 text-white'
+                              : 'hover:bg-amber-200/80 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          <RefreshCw size={12.5} />
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => onDisconnectSession(sess.sessionId)}
-                        title={t('sidebar.disconnect')}
-                        className={`p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer ${
+                        title={isDisconnected ? t('sidebar.removeDisconnected') : t('sidebar.disconnect')}
+                        className={`p-1 rounded transition-opacity cursor-pointer shrink-0 ${
+                          isDisconnected
+                            ? 'opacity-70 hover:opacity-100'
+                            : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        } ${
                           isActive
-                            ? 'hover:bg-blue-700 text-blue-100'
+                            ? isDisconnected
+                              ? 'hover:bg-amber-700 text-amber-100'
+                              : 'hover:bg-blue-700 text-blue-100'
                             : 'hover:bg-slate-300/70 dark:hover:bg-slate-700 text-slate-500'
                         }`}
                       >
@@ -354,40 +429,42 @@ export function Sidebar({
         </section>
       </div>
 
-      {/* Embedded Local SFTP Test Server Control */}
-      <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-[#EAECEF]/70 dark:bg-[#101319] shrink-0">
-        <div className="flex items-center justify-between text-[11.5px] text-slate-600 dark:text-slate-400 mb-1.5">
-          <span className="font-medium text-slate-700 dark:text-slate-300">{t('sidebar.sandboxTitle')}</span>
-          <span className="font-mono tabular-nums text-[11px]">
-            {sandboxStatus?.running ? `127.0.0.1:${sandboxStatus.port}` : t('sidebar.sandboxStopped')}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={sandboxBusy}
-            onClick={onStartAndConnectSandbox}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/90 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700/80 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
-          >
-            <Play size={12} />
-            {sandboxBusy
-              ? t('sidebar.sandboxConnecting')
-              : sandboxStatus?.running
-                ? t('sidebar.sandboxConnect')
-                : t('sidebar.sandboxStartAndConnect')}
-          </button>
-          {sandboxStatus?.running && (
+      {/* Embedded Local SFTP Debug Server Control (Hidden by default; enable in Preferences -> Developer) */}
+      {showSandboxServer && (
+        <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-[#EAECEF]/70 dark:bg-[#101319] shrink-0">
+          <div className="flex items-center justify-between text-[11.5px] text-slate-600 dark:text-slate-400 mb-1.5">
+            <span className="font-medium text-slate-700 dark:text-slate-300">{t('sidebar.sandboxTitle')}</span>
+            <span className="font-mono tabular-nums text-[11px]">
+              {sandboxStatus?.running ? `127.0.0.1:${sandboxStatus.port}` : t('sidebar.sandboxStopped')}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={onStopSandbox}
-              title={t('sidebar.sandboxStopTooltip')}
-              className="p-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
+              disabled={sandboxBusy}
+              onClick={onStartAndConnectSandbox}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/90 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700/80 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
-              <Square size={12} />
+              <Play size={12} />
+              {sandboxBusy
+                ? t('sidebar.sandboxConnecting')
+                : sandboxStatus?.running
+                  ? t('sidebar.sandboxConnect')
+                  : t('sidebar.sandboxStartAndConnect')}
             </button>
-          )}
+            {sandboxStatus?.running && (
+              <button
+                type="button"
+                onClick={onStopSandbox}
+                title={t('sidebar.sandboxStopTooltip')}
+                className="p-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
+              >
+                <Square size={12} />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </aside>
   );
 }

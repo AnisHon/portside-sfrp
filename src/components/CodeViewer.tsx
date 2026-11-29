@@ -1,8 +1,35 @@
-import hljs from 'highlight.js';
+import hljs from 'highlight.js/lib/common';
+import cmake from 'highlight.js/lib/languages/cmake';
+import dart from 'highlight.js/lib/languages/dart';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
+import dos from 'highlight.js/lib/languages/dos';
+import elixir from 'highlight.js/lib/languages/elixir';
+import groovy from 'highlight.js/lib/languages/groovy';
+import latex from 'highlight.js/lib/languages/latex';
+import nginx from 'highlight.js/lib/languages/nginx';
+import nix from 'highlight.js/lib/languages/nix';
+import powershell from 'highlight.js/lib/languages/powershell';
+import properties from 'highlight.js/lib/languages/properties';
+import protobuf from 'highlight.js/lib/languages/protobuf';
+import scala from 'highlight.js/lib/languages/scala';
 import { Check, Copy, Loader2, WrapText } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { formatBytes } from '../utils/format';
+
+hljs.registerLanguage('cmake', cmake);
+hljs.registerLanguage('dart', dart);
+hljs.registerLanguage('dockerfile', dockerfile);
+hljs.registerLanguage('dos', dos);
+hljs.registerLanguage('elixir', elixir);
+hljs.registerLanguage('groovy', groovy);
+hljs.registerLanguage('latex', latex);
+hljs.registerLanguage('nginx', nginx);
+hljs.registerLanguage('nix', nix);
+hljs.registerLanguage('powershell', powershell);
+hljs.registerLanguage('properties', properties);
+hljs.registerLanguage('protobuf', protobuf);
+hljs.registerLanguage('scala', scala);
 
 /**
  * Safely converts highlight.js HTML output into React elements without dangerouslySetInnerHTML.

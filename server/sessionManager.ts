@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
+import type { Response } from 'express';
 import mime from 'mime-types';
 import ssh2 from 'ssh2';
 import type {
@@ -14,18 +15,18 @@ import type {
   PreviewResponse,
   SearchResultEntry,
   SessionInfo,
-} from '../src/shared/types.js';
-import { trustAndSaveHostKey, verifyKnownHostKey } from './knownHosts.js';
+} from '../src/shared/types.ts';
+import { trustAndSaveHostKey, verifyKnownHostKey } from './knownHosts.ts';
 import {
   assertAuthorizedMutation,
   assertSafeToDeletePath,
   getDeleteSnapshotForPath,
   strictCanonicalMutationPath,
   WriteLockError,
-} from './safetyLock.js';
-import { getSandboxInternalPassword, SANDBOX_PROFILE_ID } from './sandboxSftp.js';
-import { expandTilde, resolveSshConfigHost } from './sshConfigParser.js';
-import { getSavedConnectionSecrets } from './vault.js';
+} from './safetyLock.ts';
+import { getSandboxInternalPassword, getSandboxStatus, SANDBOX_PROFILE_ID } from './sandboxSftp.ts';
+import { expandTilde, resolveSshConfigHost } from './sshConfigParser.ts';
+import { getSavedConnectionSecrets } from './vault.ts';
 
 const { Client: SshClient } = ssh2;
 
@@ -33,9 +34,11 @@ export const LOCAL_SESSION_ID = 'local';
 
 interface ActiveSftpSession {
   info: SessionInfo;
-  client: ssh2.Client;
+  client: ssh2.Client | null;
   jumpClients: ssh2.Client[];
-  sftp: ssh2.SFTPWrapper;
+  sftp: ssh2.SFTPWrapper | null;
+  reconnectPayload: ConnectionPayload;
+  intentionalClose?: boolean;
 }
 
 interface PendingHostKeyChallenge {
@@ -48,6 +51,88 @@ interface PendingHostKeyChallenge {
 
 const sftpSessions = new Map<string, ActiveSftpSession>();
 const pendingChallenges = new Map<string, PendingHostKeyChallenge>();
+const sessionSseClients = new Set<Response>();
+
+export function posixShellQuote(arg: string): string {
+  if (/[\0\r\n]/.test(arg)) {
+    throw new Error('路径包含非法控制字符');
+  }
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+export function registerSessionSseClient(res: Response): void {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  sessionSseClients.add(res);
+
+  res.write(`event: snapshot\ndata: ${JSON.stringify(listActiveSessions())}\n\n`);
+
+  const keepalive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepalive);
+      sessionSseClients.delete(res);
+    }
+  }, 20000);
+
+  res.on('close', () => {
+    clearInterval(keepalive);
+    sessionSseClients.delete(res);
+  });
+}
+
+function broadcastSessionEvent(event: 'update' | 'removed' | 'snapshot', data: unknown): void {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const client of sessionSseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sessionSseClients.delete(client);
+    }
+  }
+}
+
+function markSessionDisconnected(sessionId: string, reason?: string): void {
+  const sess = sftpSessions.get(sessionId);
+  if (!sess || sess.intentionalClose) return;
+  if (sess.info.status === 'disconnected' && !sess.client && !sess.sftp) return;
+
+  const oldClient = sess.client;
+  const oldSftp = sess.sftp;
+  const oldJumps = sess.jumpClients;
+  sess.client = null;
+  sess.sftp = null;
+  sess.jumpClients = [];
+
+  try {
+    oldSftp?.end();
+  } catch {
+    // Ignore
+  }
+  try {
+    oldClient?.end();
+  } catch {
+    // Ignore
+  }
+  for (const jc of oldJumps) {
+    try {
+      jc.end();
+    } catch {
+      // Ignore
+    }
+  }
+
+  sess.info = {
+    ...sess.info,
+    status: 'disconnected',
+    disconnectedAt: Date.now(),
+    disconnectReason: reason || sess.info.disconnectReason || '连接已断开',
+  };
+  broadcastSessionEvent('update', sess.info);
+}
 
 const EXTENSION_OVERRIDES: Record<string, { mime: string; lang: string }> = {
   // TypeScript & JavaScript (critical: override mime-types mapping .ts -> video/mp2t!)
@@ -175,7 +260,7 @@ const KNOWN_TEXT_FILENAMES: Record<string, { mime: string; lang: string }> = {
   'authorized_keys': { mime: 'text/plain', lang: 'plaintext' },
 };
 
-function resolveFileMimeAndLang(name: string, ext: string, kind: FileEntry['kind']): { mimeType: string; language?: string } {
+export function resolveFileMimeAndLang(name: string, ext: string, kind: FileEntry['kind']): { mimeType: string; language?: string } {
   if (kind === 'directory') {
     return { mimeType: 'inode/directory' };
   }
@@ -193,6 +278,26 @@ function resolveFileMimeAndLang(name: string, ext: string, kind: FileEntry['kind
   }
   const looked = mime.lookup(name);
   return { mimeType: looked ? String(looked) : 'application/octet-stream' };
+}
+
+export function isArchiveFilename(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith('.zip') ||
+    lower.endsWith('.jar') ||
+    lower.endsWith('.whl') ||
+    lower.endsWith('.apk') ||
+    lower.endsWith('.epub') ||
+    lower.endsWith('.tar') ||
+    lower.endsWith('.tgz') ||
+    lower.endsWith('.tar.gz') ||
+    lower.endsWith('.tar.bz2') ||
+    lower.endsWith('.tbz2') ||
+    lower.endsWith('.tar.xz') ||
+    lower.endsWith('.txz') ||
+    lower.endsWith('.7z') ||
+    lower.endsWith('.rar')
+  );
 }
 
 export function formatPosixPermissions(mode: number): { permissions: string; octal: string } {
@@ -237,6 +342,7 @@ export function getLocalSessionInfo(): SessionInfo {
     homeDir: getLocalHome(),
     platform: process.platform,
     connectedAt: 0,
+    status: 'connected',
   };
 }
 
@@ -252,13 +358,14 @@ export function getSessionInfo(sessionId: string): SessionInfo | null {
 export function disconnectSession(sessionId: string): boolean {
   const sess = sftpSessions.get(sessionId);
   if (!sess) return false;
+  sess.intentionalClose = true;
   try {
-    sess.sftp.end();
+    sess.sftp?.end();
   } catch {
     // Ignore
   }
   try {
-    sess.client.end();
+    sess.client?.end();
   } catch {
     // Ignore
   }
@@ -270,6 +377,7 @@ export function disconnectSession(sessionId: string): boolean {
     }
   }
   sftpSessions.delete(sessionId);
+  broadcastSessionEvent('removed', { sessionId });
   return true;
 }
 
@@ -468,7 +576,8 @@ async function connectJumpChain(
 }
 
 export async function connectSshSession(
-  rawPayload: ConnectionPayload
+  rawPayload: ConnectionPayload,
+  reuseSessionId?: string
 ): Promise<{ status: 'connected'; session: SessionInfo } | { status: 'host_key_required'; challenge: HostKeyChallenge }> {
   // Merge saved secrets if connecting via saved profile id
   let password = rawPayload.password;
@@ -483,8 +592,16 @@ export async function connectSshSession(
   let forwardAgent = rawPayload.forwardAgent;
   let label = rawPayload.name?.trim() || `${username}@${host}`;
 
-  if (rawPayload.id === SANDBOX_PROFILE_ID && !password) {
-    password = getSandboxInternalPassword();
+  if (rawPayload.id === SANDBOX_PROFILE_ID) {
+    const sb = getSandboxStatus();
+    if (sb.running) {
+      host = sb.host;
+      port = sb.port;
+      username = sb.username;
+      password = getSandboxInternalPassword();
+    } else if (!password) {
+      password = getSandboxInternalPassword();
+    }
   }
 
   if (rawPayload.id && rawPayload.id.startsWith('conn-')) {
@@ -508,6 +625,21 @@ export async function connectSshSession(
     throw new Error('主机地址和用户名不能为空');
   }
 
+  const storedReconnectPayload: ConnectionPayload = {
+    ...rawPayload,
+    name: label,
+    host,
+    port,
+    username,
+    authMethod,
+    password,
+    identityFile,
+    privateKey,
+    passphrase,
+    proxyJump,
+    forwardAgent,
+  };
+
   let jumpClients: ssh2.Client[] = [];
   let sock: ssh2.ClientChannel | undefined;
   if (proxyJump && proxyJump.trim()) {
@@ -523,6 +655,7 @@ export async function connectSshSession(
   });
 
   const sessionPromise = new Promise<SessionInfo>((resolve, reject) => {
+    let establishedSessionId: string | null = null;
     const cleanupOnError = () => {
       try {
         client.end();
@@ -546,9 +679,13 @@ export async function connectSshSession(
       }
     });
 
-    client.once('error', (err) => {
-      cleanupOnError();
-      reject(new Error(err.message || 'SSH 连接失败'));
+    client.on('error', (err) => {
+      if (!establishedSessionId) {
+        cleanupOnError();
+        reject(new Error(err.message || 'SSH 连接失败'));
+      } else {
+        markSessionDisconnected(establishedSessionId, err.message || 'SSH 连接中断');
+      }
     });
 
     client.once('ready', () => {
@@ -557,10 +694,42 @@ export async function connectSshSession(
           cleanupOnError();
           return reject(new Error(`SFTP 子系统初始化失败: ${err.message}`));
         }
+        sftp.on('error', (sErr: Error) => {
+          if (establishedSessionId) {
+            const current = sftpSessions.get(establishedSessionId);
+            if (current && current.client === client) {
+              markSessionDisconnected(establishedSessionId, `SFTP 通道异常: ${sErr.message}`);
+            }
+          }
+        });
         const initialPath = rawPayload.initialPath?.trim();
         sftp.realpath(initialPath || '.', (rpErr, absPath) => {
-          const homeDir = !rpErr && absPath ? normalizeRemotePath(absPath) : '/';
-          const sessionId = `sftp-${crypto.randomUUID()}`;
+          const existingSess = reuseSessionId ? sftpSessions.get(reuseSessionId) : undefined;
+          const homeDir = !rpErr && absPath ? normalizeRemotePath(absPath) : existingSess?.info.homeDir || '/';
+          const sessionId = reuseSessionId || `sftp-${crypto.randomUUID()}`;
+          establishedSessionId = sessionId;
+
+          // Close any stale handles if reusing an existing sessionId
+          if (existingSess) {
+            try {
+              existingSess.sftp?.end();
+            } catch {
+              // Ignore
+            }
+            try {
+              existingSess.client?.end();
+            } catch {
+              // Ignore
+            }
+            for (const jc of existingSess.jumpClients) {
+              try {
+                jc.end();
+              } catch {
+                // Ignore
+              }
+            }
+          }
+
           const info: SessionInfo = {
             sessionId,
             type: 'sftp',
@@ -571,14 +740,35 @@ export async function connectSshSession(
             homeDir,
             connectedAt: Date.now(),
             profileId: rawPayload.id,
+            status: 'connected',
+            disconnectedAt: undefined,
+            disconnectReason: undefined,
           };
 
-          sftpSessions.set(sessionId, { info, client, jumpClients, sftp });
-
-          client.on('close', () => {
-            sftpSessions.delete(sessionId);
+          sftpSessions.set(sessionId, {
+            info,
+            client,
+            jumpClients,
+            sftp,
+            reconnectPayload: storedReconnectPayload,
+            intentionalClose: false,
           });
 
+          const onLost = (reason: string) => {
+            const current = sftpSessions.get(sessionId);
+            if (!current || current.client !== client) return;
+            markSessionDisconnected(sessionId, reason);
+          };
+
+          client.once('close', () => onLost('远程服务器关闭了 SSH 连接'));
+          client.once('end', () => onLost('SSH 会话已结束'));
+          sftp.once('close', () => onLost('SFTP 通道已关闭'));
+          for (const jc of jumpClients) {
+            jc.once('close', () => onLost('ProxyJump 跳板机连接已断开'));
+            jc.once('error', (jErr) => onLost(`ProxyJump 跳板机异常: ${jErr.message}`));
+          }
+
+          broadcastSessionEvent('update', info);
           resolve(info);
         });
       });
@@ -645,6 +835,42 @@ export async function connectSshSession(
   return raced;
 }
 
+export async function reconnectSshSession(
+  sessionId: string
+): Promise<{ status: 'connected'; session: SessionInfo } | { status: 'host_key_required'; challenge: HostKeyChallenge }> {
+  const existing = sftpSessions.get(sessionId);
+  if (!existing) {
+    throw new Error('会话不存在，无法重连');
+  }
+  if (existing.info.status === 'connected' && existing.sftp && existing.client) {
+    return { status: 'connected', session: existing.info };
+  }
+
+  existing.info = {
+    ...existing.info,
+    status: 'reconnecting',
+    disconnectReason: undefined,
+  };
+  broadcastSessionEvent('update', existing.info);
+
+  try {
+    const res = await connectSshSession(existing.reconnectPayload, sessionId);
+    return res;
+  } catch (err) {
+    const cur = sftpSessions.get(sessionId);
+    if (cur && cur.info.status === 'reconnecting') {
+      cur.info = {
+        ...cur.info,
+        status: 'disconnected',
+        disconnectedAt: Date.now(),
+        disconnectReason: err instanceof Error ? err.message : '重新连接失败',
+      };
+      broadcastSessionEvent('update', cur.info);
+    }
+    throw err;
+  }
+}
+
 export async function resolveHostKeyChallenge(
   challengeId: string,
   accept: boolean,
@@ -679,8 +905,125 @@ export async function resolveHostKeyChallenge(
 
 function getSftp(sessionId: string): ssh2.SFTPWrapper {
   const sess = sftpSessions.get(sessionId);
-  if (!sess) throw new Error('SFTP 会话不存在或已断开连接');
+  if (!sess) throw new Error('SFTP 会话不存在');
+  if (sess.info.status !== 'connected' || !sess.sftp) {
+    throw new Error('SFTP 连接已断开，请点击重连以恢复会话');
+  }
   return sess.sftp;
+}
+
+export function isRemoteSessionConnected(sessionId: string): boolean {
+  if (sessionId === LOCAL_SESSION_ID) return false;
+  const sess = sftpSessions.get(sessionId);
+  return Boolean(sess && sess.info.status === 'connected' && sess.client && sess.sftp);
+}
+
+/**
+ * Execute a read-only or authorized command on a remote SSH session, capturing stdout up to maxBytes.
+ * Never allocates a PTY. Rejects if remote server disables SSH exec (e.g. SFTP-only server).
+ */
+export function execRemoteCommand(
+  sessionId: string,
+  command: string,
+  options?: { maxBytes?: number; timeoutMs?: number }
+): Promise<{ stdout: Buffer; stderr: string; exitCode: number; truncated: boolean }> {
+  const sess = sftpSessions.get(sessionId);
+  if (!sess || sess.info.status !== 'connected' || !sess.client) {
+    return Promise.reject(new Error('SSH 会话未连接'));
+  }
+  const client = sess.client;
+  const maxBytes = options?.maxBytes ?? 2 * 1024 * 1024;
+  const timeoutMs = options?.timeoutMs ?? 20_000;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const chunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let totalBytes = 0;
+    let truncated = false;
+    let exitCode = 0;
+
+    client.exec(command, (err, channel) => {
+      if (err) {
+        return reject(err);
+      }
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          channel.close();
+        } catch {
+          // Ignore
+        }
+        reject(new Error('远程命令执行超时'));
+      }, timeoutMs);
+
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else {
+          resolve({
+            stdout: Buffer.concat(chunks, Math.min(totalBytes, maxBytes)),
+            stderr: Buffer.concat(errChunks).toString('utf8').trim(),
+            exitCode,
+            truncated,
+          });
+        }
+      };
+
+      channel.on('data', (chunk: Buffer) => {
+        if (totalBytes < maxBytes) {
+          const remaining = maxBytes - totalBytes;
+          if (chunk.length <= remaining) {
+            chunks.push(chunk);
+            totalBytes += chunk.length;
+          } else {
+            chunks.push(chunk.subarray(0, remaining));
+            totalBytes += remaining;
+            truncated = true;
+            try {
+              channel.close();
+            } catch {
+              // Ignore
+            }
+          }
+        } else {
+          truncated = true;
+        }
+      });
+
+      channel.stderr.on('data', (chunk: Buffer) => {
+        if (errChunks.length < 32) errChunks.push(chunk);
+      });
+
+      channel.on('exit', (code: number | null) => {
+        if (typeof code === 'number') exitCode = code;
+      });
+
+      channel.once('close', () => finish());
+      channel.once('error', (chErr: Error) => finish(chErr));
+    });
+  });
+}
+
+export function execRemoteCommandStream(
+  sessionId: string,
+  command: string
+): Promise<ssh2.ClientChannel> {
+  const sess = sftpSessions.get(sessionId);
+  if (!sess || sess.info.status !== 'connected' || !sess.client) {
+    return Promise.reject(new Error('SSH 会话未连接'));
+  }
+  const client = sess.client;
+  return new Promise((resolve, reject) => {
+    client.exec(command, (err, channel) => {
+      if (err) reject(err);
+      else resolve(channel);
+    });
+  });
 }
 
 function sftpCall<T>(fn: (cb: (err: Error | null | undefined, res?: T) => void) => void): Promise<T> {
@@ -937,13 +1280,19 @@ export async function createNewFile(sessionId: string, filePath: string, content
   });
 }
 
-export async function renamePath(sessionId: string, oldPath: string, newPath: string): Promise<void> {
+export async function renamePath(
+  sessionId: string,
+  oldPath: string,
+  newPath: string,
+  options?: { overwrite?: boolean }
+): Promise<void> {
   const homeDir = getSessionInfo(sessionId)?.homeDir;
   const from = strictCanonicalMutationPath(sessionId, oldPath);
   const to = strictCanonicalMutationPath(sessionId, newPath);
   if (from === '/' || to === '/') {
     throw new WriteLockError('安全拦截：不允许重命名根目录', 403, 'PROTECTED_PATH');
   }
+  if (from === to) return;
   // Prevent renaming away protected directories (home, .ssh, system directories)
   assertSafeToDeletePath(sessionId, from, homeDir);
   assertAuthorizedMutation('rename', sessionId, from);
@@ -953,8 +1302,49 @@ export async function renamePath(sessionId: string, oldPath: string, newPath: st
     await fs.promises.rename(from, to);
     return;
   }
+
   const sftp = getSftp(sessionId);
-  await sftpCall<void>((cb) => sftp.rename(from, to, cb));
+  // 1. Prefer OpenSSH posix-rename@openssh.com when overwriting on remote SFTP
+  const sftpExt = sftp as unknown as {
+    ext_openssh_rename?: (src: string, dst: string, cb: (err?: Error | null) => void) => void;
+  };
+  if (options?.overwrite && typeof sftpExt.ext_openssh_rename === 'function') {
+    try {
+      await sftpCall<void>((cb) => sftpExt.ext_openssh_rename!(from, to, cb));
+      return;
+    } catch {
+      // Fall through to standard SFTP rename / remote mv
+    }
+  }
+
+  // 2. Standard server-side SFTP rename (zero client traffic)
+  try {
+    await sftpCall<void>((cb) => sftp.rename(from, to, cb));
+    return;
+  } catch (renameErr) {
+    // 3. Cross-mount / EXDEV fallback on remote host: execute remote native `mv` via SSH exec
+    //    (strictly single-quoted, inside the already-verified ActiveWriteGrant — never streams through client!)
+    const sess = sftpSessions.get(sessionId);
+    if (sess && sess.info.status === 'connected' && sess.client) {
+      const flag = options?.overwrite ? '-f' : '-n';
+      const cmd = `mv ${flag} -- ${posixShellQuote(from)} ${posixShellQuote(to)}`;
+      try {
+        const res = await execRemoteCommand(sessionId, cmd, { maxBytes: 16 * 1024, timeoutMs: 30_000 });
+        if (res.exitCode === 0) {
+          return;
+        }
+        if (res.stderr) {
+          throw new Error(`远程移动失败: ${res.stderr}`);
+        }
+      } catch (execErr) {
+        // Re-throw informative remote mv error if exec succeeded with non-zero, otherwise throw original sftp error
+        if (execErr instanceof Error && execErr.message.startsWith('远程移动失败:')) {
+          throw execErr;
+        }
+      }
+    }
+    throw renameErr;
+  }
 }
 
 const MAX_DELETE_DEPTH = 128;
@@ -1161,7 +1551,7 @@ function readStreamChunk(stream: Readable, maxBytes: number): Promise<Buffer> {
   });
 }
 
-function formatHexPreview(buf: Buffer, baseOffset = 0): string {
+export function formatHexPreview(buf: Buffer, baseOffset = 0): string {
   const lines: string[] = [];
   for (let offset = 0; offset < buf.length; offset += 16) {
     const slice = buf.subarray(offset, offset + 16);
@@ -1210,7 +1600,7 @@ function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
   return buf;
 }
 
-async function readByteRange(
+export async function readByteRange(
   sessionId: string,
   filePath: string,
   offset: number,
@@ -1334,7 +1724,7 @@ async function buildTextPreviewResponse(params: {
 export async function previewFile(
   sessionId: string,
   filePath: string,
-  forcedMode: 'auto' | 'markdown' | 'code' | 'editor' | 'image' | 'media' | 'pdf' | 'hex' = 'auto',
+  forcedMode: 'auto' | 'markdown' | 'code' | 'editor' | 'image' | 'media' | 'pdf' | 'archive' | 'hex' = 'auto',
   confirmed = false
 ): Promise<PreviewResponse> {
   const entry = await statPath(sessionId, filePath);
@@ -1437,6 +1827,17 @@ export async function previewFile(
   };
 
   // Explicit user-selected open modes take top precedence
+  if (forcedMode === 'archive') {
+    return {
+      kind: 'archive',
+      policy: 'load',
+      mimeType,
+      size: entry.size,
+      truncated: false,
+      editable: false,
+      streamUrl,
+    };
+  }
   if (forcedMode === 'image') {
     return buildImageResponse();
   }
@@ -1470,6 +1871,19 @@ export async function previewFile(
       streamUrl,
       confirmed,
     });
+  }
+
+  // Auto detection: Archive files before binary fallback
+  if (isArchiveFilename(entry.name)) {
+    return {
+      kind: 'archive',
+      policy: 'load',
+      mimeType,
+      size: entry.size,
+      truncated: false,
+      editable: false,
+      streamUrl,
+    };
   }
 
   // Auto detection: Markdown and known source/code/text files BEFORE media checks (prevents .ts -> video/mp2t!)

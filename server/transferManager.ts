@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Response } from 'express';
-import type { ConflictAction, TransferJob } from '../src/shared/types.js';
-import { type ActiveWriteGrant, bindJobToWriteGrant } from './safetyLock.js';
+import type { ConflictAction, TransferJob } from '../src/shared/types.ts';
+import { type ActiveWriteGrant, bindJobToWriteGrant } from './safetyLock.ts';
 import {
   createDirectory,
   createSessionReadStream,
@@ -14,7 +14,7 @@ import {
   listDirectory,
   renamePath,
   statPath,
-} from './sessionManager.js';
+} from './sessionManager.ts';
 
 interface ConflictWaiter {
   resolve: (decision: { action: ConflictAction; applyToAll: boolean }) => void;
@@ -379,17 +379,21 @@ export function startCopyOrMoveJob(
       internal.job.status = 'running';
       broadcastJob(internal, true);
 
-      // Fast path: move within same session without cross-server streaming
+      // Fast path: move within same session using native FS / SFTP server-side rename (zero client streaming)
       if (params.mode === 'move' && params.sourceSessionId === params.targetSessionId) {
         internal.job.totalFiles = params.sourcePaths.length;
+        const sep = params.targetSessionId === 'local' ? path.sep : '/';
         for (const srcPath of params.sourcePaths) {
           if (internal.abortController.signal.aborted) throw new Error('已取消传输');
-          const name = path.posix.basename(srcPath);
+          const name = params.targetSessionId === 'local' ? path.basename(srcPath) : path.posix.basename(srcPath);
           let destPath = joinSessionPath(params.targetSessionId, params.targetDir, name);
-          if (destPath === srcPath) {
+          // Skip no-op same-location move or moving a folder into itself/descendant
+          if (destPath === srcPath || destPath.startsWith(srcPath + sep)) {
             internal.job.filesCompleted++;
+            broadcastJob(internal, true);
             continue;
           }
+          let overwriteTarget = false;
           const existing = await statPath(params.targetSessionId, destPath);
           if (existing) {
             const srcStat = await statPath(params.sourceSessionId, srcPath);
@@ -409,12 +413,15 @@ export function startCopyOrMoveJob(
             if (action === 'rename') {
               destPath = await findAvailableName(params.targetSessionId, destPath);
             } else if (action === 'overwrite') {
-              await deletePathRecursive(params.targetSessionId, destPath);
+              overwriteTarget = true;
+              if (existing.kind === 'directory') {
+                await deletePathRecursive(params.targetSessionId, destPath);
+              }
             }
           }
           internal.job.currentFile = name;
           broadcastJob(internal, true);
-          await renamePath(params.sourceSessionId, srcPath, destPath);
+          await renamePath(params.sourceSessionId, srcPath, destPath, { overwrite: overwriteTarget });
           internal.job.filesCompleted++;
           broadcastJob(internal, true);
         }

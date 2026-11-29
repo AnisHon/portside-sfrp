@@ -11,7 +11,7 @@ import type {
   SafetyStatusResponse,
   SafetyTargetPreview,
   WriteOperation,
-} from '../src/shared/types.js';
+} from '../src/shared/types.ts';
 
 export class WriteLockError extends Error {
   statusCode: number;

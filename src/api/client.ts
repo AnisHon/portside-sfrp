@@ -1,4 +1,6 @@
 import type {
+  ArchiveEntryPreviewResponse,
+  ArchiveListResponse,
   ConflictAction,
   ConnectionPayload,
   ConnectionProfile,
@@ -101,6 +103,14 @@ export const api = {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
   },
 
+  reconnectSession(
+    sessionId: string
+  ): Promise<{ status: 'connected'; session: SessionInfo } | { status: 'host_key_required'; challenge: HostKeyChallenge }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/reconnect`, {
+      method: 'POST',
+    });
+  },
+
   listDirectory(sessionId: string, dirPath: string): Promise<{ path: string; entries: FileEntry[] }> {
     return requestJson(
       `/api/fs/list?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(dirPath)}`
@@ -146,6 +156,31 @@ export const api = {
     return requestJson(
       `/api/fs/preview-chunk?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}&mode=${encodeURIComponent(mode)}&offset=${encodeURIComponent(String(offset))}${lenParam}`
     );
+  },
+
+  listArchive(sessionId: string, archivePath: string): Promise<ArchiveListResponse> {
+    return requestJson(
+      `/api/fs/archive/list?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(archivePath)}`
+    );
+  },
+
+  previewArchiveEntry(
+    sessionId: string,
+    archivePath: string,
+    entryPath: string
+  ): Promise<ArchiveEntryPreviewResponse> {
+    return requestJson(
+      `/api/fs/archive/preview?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(archivePath)}&entry=${encodeURIComponent(entryPath)}`
+    );
+  },
+
+  getArchiveEntryStreamUrl(
+    sessionId: string,
+    archivePath: string,
+    entryPath: string,
+    download = false
+  ): string {
+    return `/api/fs/archive/stream?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(archivePath)}&entry=${encodeURIComponent(entryPath)}&download=${download ? '1' : '0'}`;
   },
 
   getSafetyStatus(): Promise<SafetyStatusResponse> {

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Response } from 'express';
-import type { FileEntry, SearchJob, SearchResultEntry } from '../src/shared/types.js';
-import { getSessionInfo, listDirectory } from './sessionManager.js';
+import type { FileEntry, SearchJob, SearchResultEntry } from '../src/shared/types.ts';
+import { getSessionInfo, listDirectory } from './sessionManager.ts';
 
 interface InternalSearchJob {
   job: SearchJob;

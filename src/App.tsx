@@ -5,11 +5,8 @@ import { FilePane, type InternalDragPayload } from './components/FilePane';
 import { HostKeyModal } from './components/HostKeyModal';
 import { PreviewModal } from './components/PreviewModal';
 import { PropertiesModal } from './components/PropertiesModal';
-import { SettingsModal } from './components/SettingsModal';
-import {
-  NamePromptModal,
-  ShortcutsModal,
-} from './components/ShortcutsModal';
+import { SettingsModal, type SettingsSection } from './components/SettingsModal';
+import { NamePromptModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { TabBar, type WorkspaceTab } from './components/TabBar';
 import { TransferDrawer } from './components/TransferDrawer';
@@ -31,9 +28,11 @@ import type {
   SearchResultEntry,
   SessionInfo,
   SystemInfo,
+  ThemeMode,
   TransferJob,
 } from './shared/types';
 import { getParentPath, resolveEffectiveOpenMode } from './utils/format';
+import { getEffectiveShortcuts, matchesShortcut } from './utils/shortcuts';
 
 interface ClipboardData {
   mode: 'copy' | 'cut';
@@ -47,15 +46,73 @@ interface ToastMessage {
   tone: 'info' | 'error';
 }
 
-function makeTab(sessionId: string, initialPath: string): WorkspaceTab {
+const DEFAULT_PREFERENCES_FALLBACK: FileOpenPreferences = {
+  extensionMap: {
+    md: 'markdown',
+    markdown: 'markdown',
+    mdx: 'markdown',
+    ts: 'code',
+    tsx: 'code',
+    js: 'code',
+    jsx: 'code',
+    py: 'code',
+    go: 'code',
+    rs: 'code',
+    sh: 'code',
+    json: 'code',
+    yaml: 'code',
+    yml: 'code',
+    conf: 'code',
+    env: 'editor',
+    txt: 'editor',
+    log: 'code',
+    svg: 'image',
+    png: 'image',
+    jpg: 'image',
+    pdf: 'pdf',
+    mp4: 'media',
+    mp3: 'media',
+    zip: 'archive',
+    jar: 'archive',
+    whl: 'archive',
+    tar: 'archive',
+    tgz: 'archive',
+    gz: 'archive',
+    bz2: 'archive',
+    xz: 'archive',
+    '7z': 'archive',
+    rar: 'archive',
+  },
+  fallbackTextMode: 'code',
+  theme: 'system',
+  showSandboxServer: false,
+  rowDensity: 'comfortable',
+  defaultViewMode: 'list',
+  defaultShowHidden: false,
+  defaultConflictPolicy: 'ask',
+  springLoadedDelayMs: 800,
+  shortcuts: {},
+};
+
+function normalizePath(p: string): string {
+  if (!p) return '/';
+  const u = p.replace(/\\/g, '/');
+  return u === '/' ? '/' : u.replace(/\/+$/, '');
+}
+
+function makeTab(
+  sessionId: string,
+  initialPath: string,
+  defaults?: { viewMode?: 'list' | 'grid'; showHidden?: boolean }
+): WorkspaceTab {
   return {
     id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     sessionId,
     path: initialPath,
     history: [initialPath],
     historyIndex: 0,
-    viewMode: 'list',
-    showHidden: false,
+    viewMode: defaults?.viewMode ?? 'list',
+    showHidden: Boolean(defaults?.showHidden),
     sortField: 'name',
     sortDirection: 'asc',
     searchQuery: '',
@@ -64,10 +121,11 @@ function makeTab(sessionId: string, initialPath: string): WorkspaceTab {
 
 export default function App() {
   const { locale, setLocale, t } = useI18n();
-  const [darkMode, setDarkMode] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return localStorage.getItem('portside-theme') === 'dark';
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
+  const [themePreview, setThemePreview] = useState<ThemeMode | null>(null);
 
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -113,39 +171,22 @@ export default function App() {
     entry: FileEntry;
     mode: OpenMode;
   } | null>(null);
-  const [preferences, setPreferences] = useState<FileOpenPreferences>({
-    extensionMap: {
-      md: 'markdown',
-      markdown: 'markdown',
-      mdx: 'markdown',
-      ts: 'code',
-      tsx: 'code',
-      js: 'code',
-      jsx: 'code',
-      py: 'code',
-      go: 'code',
-      rs: 'code',
-      sh: 'code',
-      json: 'code',
-      yaml: 'code',
-      yml: 'code',
-      conf: 'code',
-      env: 'editor',
-      txt: 'editor',
-      log: 'code',
-      svg: 'image',
-      png: 'image',
-      jpg: 'image',
-      pdf: 'pdf',
-      mp4: 'media',
-      mp3: 'media',
-    },
-    fallbackTextMode: 'code',
+  const [preferences, setPreferences] = useState<FileOpenPreferences>(() => {
+    let initialTheme: ThemeMode = 'system';
+    try {
+      const stored = localStorage.getItem('portside-theme');
+      if (stored === 'light' || stored === 'dark' || stored === 'system') {
+        initialTheme = stored;
+      }
+    } catch {
+      // Ignore
+    }
+    return { ...DEFAULT_PREFERENCES_FALLBACK, theme: initialTheme };
   });
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean;
-    initialTab: 'open-with' | 'packaging';
-  }>({ open: false, initialTab: 'open-with' });
+    initialSection: SettingsSection;
+  }>({ open: false, initialSection: 'general' });
   const [propertiesTarget, setPropertiesTarget] = useState<{
     sessionId: string;
     entries: FileEntry[];
@@ -156,7 +197,6 @@ export default function App() {
     sessionId: string;
     parentPath: string;
   } | null>(null);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   // Hard Read-Only Safety Lock State & Scoped Temporary Authorization Modal
   const [safetyStatus, setSafetyStatus] = useState<SafetyStatusResponse | null>(null);
@@ -175,17 +215,44 @@ export default function App() {
     new Map()
   );
 
+  // Track OS dark-mode preference
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+
+  const effectiveThemeMode: ThemeMode = themePreview ?? preferences.theme ?? 'system';
+  const darkMode =
+    effectiveThemeMode === 'dark' || (effectiveThemeMode === 'system' && systemPrefersDark);
+
   // Apply dark mode class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (darkMode) root.classList.add('dark');
     else root.classList.remove('dark');
     try {
-      localStorage.setItem('portside-theme', darkMode ? 'dark' : 'light');
+      localStorage.setItem('portside-theme', preferences.theme ?? 'system');
     } catch {
       // Ignore storage failures
     }
-  }, [darkMode]);
+  }, [darkMode, preferences.theme]);
+
+  const effectiveShortcuts = useMemo(
+    () => getEffectiveShortcuts(preferences.shortcuts),
+    [preferences.shortcuts]
+  );
+
+  const rowDensity = preferences.rowDensity ?? 'comfortable';
+  const springLoadedDelayMs =
+    typeof preferences.springLoadedDelayMs === 'number' ? preferences.springLoadedDelayMs : 800;
+  const showSandboxServer = Boolean(preferences.showSandboxServer);
+  const resolvedDefaultConflict: ConflictAction | undefined =
+    preferences.defaultConflictPolicy && preferences.defaultConflictPolicy !== 'ask'
+      ? preferences.defaultConflictPolicy
+      : undefined;
 
   const notify = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     const id = Date.now() + Math.random();
@@ -242,22 +309,82 @@ export default function App() {
         setLocale(prefs.locale);
       }
     }
-    return { sys, sessList };
+    return { sys, sessList, prefs };
   }, [setLocale]);
 
   // Initial bootstrap
   useEffect(() => {
     refreshMetadata()
-      .then(({ sys }) => {
-        const initial = makeTab('local', sys.homedir);
+      .then(({ sys, prefs }) => {
+        const defaults = {
+          viewMode: prefs?.defaultViewMode ?? 'list',
+          showHidden: Boolean(prefs?.defaultShowHidden),
+        };
+        const initial = makeTab('local', sys.homedir, defaults);
         setTabs([initial]);
         setActiveTabId(initial.id);
-        setSecondaryTab(makeTab('local', sys.homedir));
+        setSecondaryTab(makeTab('local', sys.homedir, defaults));
       })
       .catch((err) => {
         notify(err instanceof Error ? err.message : t('toast.initFailed'), 'error');
       });
   }, [refreshMetadata, notify]);
+
+  // Subscribe to SSE session lifecycle events (automatic disconnect detection & in-place reconnect)
+  useEffect(() => {
+    const es = new EventSource('/api/sessions/events');
+    es.addEventListener('snapshot', (e) => {
+      try {
+        const list = JSON.parse((e as MessageEvent).data) as SessionInfo[];
+        setSessions(list);
+      } catch {
+        // Ignore parse error
+      }
+    });
+    es.addEventListener('update', (e) => {
+      try {
+        const info = JSON.parse((e as MessageEvent).data) as SessionInfo;
+        let wasDisconnected = false;
+        let justDisconnected = false;
+        setSessions((prev) => {
+          const idx = prev.findIndex((s) => s.sessionId === info.sessionId);
+          if (idx >= 0) {
+            const old = prev[idx];
+            if (old.status !== 'disconnected' && info.status === 'disconnected') {
+              justDisconnected = true;
+            }
+            if (
+              (old.status === 'disconnected' || old.status === 'reconnecting') &&
+              info.status === 'connected'
+            ) {
+              wasDisconnected = true;
+            }
+            const next = [...prev];
+            next[idx] = info;
+            return next;
+          }
+          return [...prev, info];
+        });
+        if (justDisconnected) {
+          notify(t('toast.sessionDisconnected', { label: info.label }), 'error');
+        }
+        if (wasDisconnected) {
+          setRefreshTick((tick) => tick + 1);
+        }
+      } catch {
+        // Ignore parse error
+      }
+    });
+    es.addEventListener('removed', (e) => {
+      try {
+        const { sessionId } = JSON.parse((e as MessageEvent).data) as { sessionId: string };
+        setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
+      } catch {
+        // Ignore parse error
+      }
+    });
+    return () => es.close();
+  }, [notify, t]);
 
   // Subscribe to SSE transfer updates
   useEffect(() => {
@@ -467,20 +594,79 @@ export default function App() {
 
   const openSessionInFocusedPane = useCallback(
     (session: SessionInfo) => {
-      setSessions((prev) =>
-        prev.some((s) => s.sessionId === session.sessionId) ? prev : [...prev, session]
-      );
+      setSessions((prev) => {
+        const idx = prev.findIndex((s) => s.sessionId === session.sessionId);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = session;
+          return next;
+        }
+        return [...prev, session];
+      });
       if (focusedPane === 'secondary' && splitEnabled) {
         navigatePane('secondary', session.homeDir, session.sessionId);
       } else {
-        const newTab = makeTab(session.sessionId, session.homeDir);
+        const existingTab = tabs.find((tab) => tab.sessionId === session.sessionId);
+        if (existingTab) {
+          setActiveTabId(existingTab.id);
+          setSelectedPrimary([]);
+          setFocusedPane('primary');
+          return;
+        }
+        const newTab = makeTab(session.sessionId, session.homeDir, {
+          viewMode: preferences.defaultViewMode,
+          showHidden: preferences.defaultShowHidden,
+        });
         setTabs((prev) => [...prev, newTab]);
         setActiveTabId(newTab.id);
         setSelectedPrimary([]);
         setFocusedPane('primary');
       }
     },
-    [focusedPane, splitEnabled, navigatePane]
+    [
+      focusedPane,
+      splitEnabled,
+      navigatePane,
+      tabs,
+      preferences.defaultViewMode,
+      preferences.defaultShowHidden,
+    ]
+  );
+
+  const handleReconnectSession = useCallback(
+    async (sessionId: string) => {
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.sessionId === sessionId ? { ...s, status: 'reconnecting' } : s
+        )
+      );
+      try {
+        const res = await api.reconnectSession(sessionId);
+        if (res.status === 'host_key_required') {
+          setHostKeyChallenge({ challenge: res.challenge, busy: false });
+        } else {
+          setSessions((prev) => {
+            const idx = prev.findIndex((s) => s.sessionId === res.session.sessionId);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = res.session;
+              return next;
+            }
+            return [...prev, res.session];
+          });
+          setRefreshTick((tick) => tick + 1);
+          notify(t('toast.reconnected', { label: res.session.label }));
+        }
+      } catch (err) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.sessionId === sessionId ? { ...s, status: 'disconnected' } : s
+          )
+        );
+        notify(err instanceof Error ? err.message : t('toast.reconnectFailed'), 'error');
+      }
+    },
+    [notify, t]
   );
 
   const handleConnectPayload = async (payload: ConnectionPayload, saveFirst: boolean) => {
@@ -512,9 +698,14 @@ export default function App() {
   };
 
   const handleConnectProfile = async (profile: ConnectionProfile) => {
-    // Reuse existing active session if already connected to the same profile
+    // Reuse or reconnect existing session for the same profile
     const existing = sessions.find((s) => s.profileId === profile.id);
     if (existing) {
+      if (existing.status === 'disconnected') {
+        openSessionInFocusedPane(existing);
+        void handleReconnectSession(existing.sessionId);
+        return;
+      }
       openSessionInFocusedPane(existing);
       return;
     }
@@ -583,6 +774,11 @@ export default function App() {
       setSandboxStatus(sb);
       const existing = sessions.find((s) => s.profileId === sb.profileId);
       if (existing) {
+        if (existing.status === 'disconnected') {
+          openSessionInFocusedPane(existing);
+          await handleReconnectSession(existing.sessionId);
+          return;
+        }
         openSessionInFocusedPane(existing);
         return;
       }
@@ -668,7 +864,13 @@ export default function App() {
       if (!token) return;
       try {
         setTransfersExpanded(true);
-        await api.uploadFiles({ targetSessionId, targetDir, files, grantToken: token });
+        await api.uploadFiles({
+          targetSessionId,
+          targetDir,
+          files,
+          conflictPolicy: resolvedDefaultConflict,
+          grantToken: token,
+        });
         notify(t('toast.uploadQueued', { count: files.length }));
       } catch (err) {
         notify(err instanceof Error ? err.message : t('toast.uploadStartFailed'), 'error');
@@ -676,7 +878,7 @@ export default function App() {
         refreshSafetyStatus();
       }
     },
-    [notify, requestWriteAuthorization, refreshSafetyStatus, t]
+    [notify, requestWriteAuthorization, refreshSafetyStatus, resolvedDefaultConflict, t]
   );
 
   const triggerCopyOrMove = useCallback(
@@ -687,11 +889,26 @@ export default function App() {
       targetDir: string,
       mode: 'copy' | 'move'
     ) => {
+      let filteredPaths = sourcePaths;
+      if (mode === 'move' && sourceSessionId === targetSessionId) {
+        const normTarget = normalizePath(targetDir);
+        filteredPaths = sourcePaths.filter((srcPath) => {
+          const normSrc = normalizePath(srcPath);
+          const normParent = normalizePath(getParentPath(srcPath));
+          if (normParent === normTarget) return false;
+          if (normTarget === normSrc) return false;
+          const prefix = normSrc === '/' ? '/' : `${normSrc}/`;
+          if (normTarget.startsWith(prefix)) return false;
+          return true;
+        });
+        if (filteredPaths.length === 0) return;
+      }
+
       const token = await requestWriteAuthorization({
         operation: mode,
         sessionId: targetSessionId,
         sourceSessionId,
-        paths: sourcePaths,
+        paths: filteredPaths,
         targetDir,
       });
       if (!token) return;
@@ -699,10 +916,11 @@ export default function App() {
         setTransfersExpanded(true);
         await api.startCopyOrMove({
           sourceSessionId,
-          sourcePaths,
+          sourcePaths: filteredPaths,
           targetSessionId,
           targetDir,
           mode,
+          conflictPolicy: resolvedDefaultConflict,
           grantToken: token,
         });
       } catch (err) {
@@ -711,7 +929,7 @@ export default function App() {
         refreshSafetyStatus();
       }
     },
-    [notify, requestWriteAuthorization, refreshSafetyStatus, t]
+    [notify, requestWriteAuthorization, refreshSafetyStatus, resolvedDefaultConflict, t]
   );
 
   const handlePasteIntoPane = useCallback(
@@ -719,11 +937,27 @@ export default function App() {
       const targetTab = pane === 'secondary' ? secondaryTab : activePrimaryTab;
       if (!clipboard || clipboard.paths.length === 0) return;
       const wasCut = clipboard.mode === 'cut';
+      let filteredPaths = clipboard.paths;
+      if (wasCut && clipboard.sessionId === targetTab.sessionId) {
+        const normTarget = normalizePath(targetTab.path);
+        filteredPaths = clipboard.paths.filter((srcPath) => {
+          const normSrc = normalizePath(srcPath);
+          const normParent = normalizePath(getParentPath(srcPath));
+          if (normParent === normTarget || normTarget === normSrc) return false;
+          const prefix = normSrc === '/' ? '/' : `${normSrc}/`;
+          return !normTarget.startsWith(prefix);
+        });
+        if (filteredPaths.length === 0) {
+          setClipboard(null);
+          return;
+        }
+      }
+
       const token = await requestWriteAuthorization({
         operation: wasCut ? 'move' : 'copy',
         sessionId: targetTab.sessionId,
         sourceSessionId: clipboard.sessionId,
-        paths: clipboard.paths,
+        paths: filteredPaths,
         targetDir: targetTab.path,
       });
       if (!token) return;
@@ -731,10 +965,11 @@ export default function App() {
         setTransfersExpanded(true);
         await api.startCopyOrMove({
           sourceSessionId: clipboard.sessionId,
-          sourcePaths: clipboard.paths,
+          sourcePaths: filteredPaths,
           targetSessionId: targetTab.sessionId,
           targetDir: targetTab.path,
           mode: wasCut ? 'move' : 'copy',
+          conflictPolicy: resolvedDefaultConflict,
           grantToken: token,
         });
         if (wasCut) {
@@ -746,7 +981,16 @@ export default function App() {
         refreshSafetyStatus();
       }
     },
-    [clipboard, secondaryTab, activePrimaryTab, requestWriteAuthorization, refreshSafetyStatus, notify, t]
+    [
+      clipboard,
+      secondaryTab,
+      activePrimaryTab,
+      requestWriteAuthorization,
+      refreshSafetyStatus,
+      resolvedDefaultConflict,
+      notify,
+      t,
+    ]
   );
 
   const handleCreateNameSubmit = async (name: string) => {
@@ -963,31 +1207,57 @@ export default function App() {
         return;
       }
 
-      if (e.key === 'F3') {
+      if (matchesShortcut(e, effectiveShortcuts.openSettings)) {
         e.preventDefault();
-        setSplitEnabled((v) => !v);
+        setSettingsModal({ open: true, initialSection: 'general' });
         return;
       }
 
-      if (e.key === 'F5' || (mod && e.key.toLowerCase() === 'r')) {
+      if (matchesShortcut(e, effectiveShortcuts.toggleSplit)) {
         e.preventDefault();
-        setRefreshTick((t) => t + 1);
+        setSplitEnabled((prev) => {
+          const next = !prev;
+          if (next) {
+            setSecondaryTab(
+              makeTab('local', systemInfo?.homedir || '/', {
+                viewMode: preferences.defaultViewMode,
+                showHidden: preferences.defaultShowHidden,
+              })
+            );
+          } else {
+            setFocusedPane('primary');
+          }
+          return next;
+        });
         return;
       }
 
-      if (e.key === 'F2' && selectedEntries.length === 1) {
+      if (
+        matchesShortcut(e, effectiveShortcuts.refresh) ||
+        ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r')
+      ) {
+        e.preventDefault();
+        setRefreshTick((tick) => tick + 1);
+        return;
+      }
+
+      if (matchesShortcut(e, effectiveShortcuts.rename) && selectedEntries.length === 1) {
         e.preventDefault();
         setRenameSignal((s) => s + 1);
         return;
       }
 
-      if (e.key === ' ' && selectedEntries.length === 1 && selectedEntries[0].kind === 'file') {
+      if (
+        matchesShortcut(e, effectiveShortcuts.quickLook) &&
+        selectedEntries.length === 1 &&
+        selectedEntries[0].kind === 'file'
+      ) {
         e.preventDefault();
         openFileEntry(focusedTab.sessionId, selectedEntries[0]);
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'a') {
+      if (matchesShortcut(e, effectiveShortcuts.selectAll)) {
         e.preventDefault();
         const all = paneEntries.map((item) => item.path);
         if (focusedPane === 'secondary' && splitEnabled) setSelectedSecondary(all);
@@ -995,19 +1265,19 @@ export default function App() {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'l') {
+      if (matchesShortcut(e, effectiveShortcuts.focusPath)) {
         e.preventDefault();
         setFocusPathSignal((s) => s + 1);
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'f') {
+      if (matchesShortcut(e, effectiveShortcuts.focusSearch)) {
         e.preventDefault();
         setFocusSearchSignal((s) => s + 1);
         return;
       }
 
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'n') {
+      if (matchesShortcut(e, effectiveShortcuts.newFolder)) {
         e.preventDefault();
         setNamePrompt({
           kind: 'folder',
@@ -1017,7 +1287,10 @@ export default function App() {
         return;
       }
 
-      if ((mod && e.shiftKey && e.key === '.') || (e.altKey && e.key === '.')) {
+      if (
+        matchesShortcut(e, effectiveShortcuts.toggleHidden) ||
+        (e.altKey && e.key === '.')
+      ) {
         e.preventDefault();
         if (focusedPane === 'secondary' && splitEnabled) {
           updateSecondaryTab({ showHidden: !secondaryTab.showHidden });
@@ -1027,15 +1300,18 @@ export default function App() {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 't') {
+      if (matchesShortcut(e, effectiveShortcuts.newTab)) {
         e.preventDefault();
-        const nt = makeTab(activePrimaryTab.sessionId, activePrimaryTab.path);
+        const nt = makeTab(activePrimaryTab.sessionId, activePrimaryTab.path, {
+          viewMode: preferences.defaultViewMode,
+          showHidden: preferences.defaultShowHidden,
+        });
         setTabs((prev) => [...prev, nt]);
         setActiveTabId(nt.id);
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'w' && tabs.length > 1) {
+      if (matchesShortcut(e, effectiveShortcuts.closeTab) && tabs.length > 1) {
         e.preventDefault();
         const idx = tabs.findIndex((t) => t.id === activePrimaryTab.id);
         const remaining = tabs.filter((t) => t.id !== activePrimaryTab.id);
@@ -1044,7 +1320,7 @@ export default function App() {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'i' && selectedEntries.length === 1) {
+      if (matchesShortcut(e, effectiveShortcuts.properties) && selectedEntries.length === 1) {
         e.preventDefault();
         setPropertiesTarget({
           sessionId: focusedTab.sessionId,
@@ -1054,7 +1330,7 @@ export default function App() {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'c' && selectedEntries.length > 0) {
+      if (matchesShortcut(e, effectiveShortcuts.copy) && selectedEntries.length > 0) {
         e.preventDefault();
         setClipboard({
           mode: 'copy',
@@ -1068,7 +1344,7 @@ export default function App() {
         return;
       }
 
-      if (mod && e.key.toLowerCase() === 'x' && selectedEntries.length > 0) {
+      if (matchesShortcut(e, effectiveShortcuts.cut) && selectedEntries.length > 0) {
         e.preventDefault();
         setClipboard({
           mode: 'cut',
@@ -1080,7 +1356,8 @@ export default function App() {
       }
 
       if (
-        (e.key === 'Delete' || (e.metaKey && e.key === 'Backspace')) &&
+        (matchesShortcut(e, effectiveShortcuts.delete) ||
+          (e.metaKey && e.key === 'Backspace')) &&
         selectedEntries.length > 0
       ) {
         e.preventDefault();
@@ -1088,13 +1365,13 @@ export default function App() {
         return;
       }
 
-      if (e.altKey && e.key === 'ArrowLeft') {
+      if (matchesShortcut(e, effectiveShortcuts.goBack)) {
         e.preventDefault();
         goHistory(focusedPane, -1);
-      } else if (e.altKey && e.key === 'ArrowRight') {
+      } else if (matchesShortcut(e, effectiveShortcuts.goForward)) {
         e.preventDefault();
         goHistory(focusedPane, 1);
-      } else if (e.altKey && e.key === 'ArrowUp') {
+      } else if (matchesShortcut(e, effectiveShortcuts.goUp)) {
         e.preventDefault();
         navigatePane(focusedPane, getParentPath(focusedTab.path));
       }
@@ -1110,6 +1387,10 @@ export default function App() {
     activePrimaryTab,
     secondaryTab,
     tabs,
+    systemInfo?.homedir,
+    preferences.defaultViewMode,
+    preferences.defaultShowHidden,
+    effectiveShortcuts,
     connectionModal.open,
     hostKeyChallenge,
     previewTarget,
@@ -1200,8 +1481,10 @@ export default function App() {
         activePath={focusedTab.path}
         connectingId={connectingId}
         sandboxBusy={sandboxBusy}
+        showSandboxServer={showSandboxServer}
         onSelectLocalPath={(p) => navigatePane(focusedPane, p, 'local')}
         onSelectActiveSession={(sess) => navigatePane(focusedPane, sess.homeDir, sess.sessionId)}
+        onReconnectSession={(id) => void handleReconnectSession(id)}
         onDisconnectSession={(id) => void handleDisconnectSession(id)}
         onConnectProfile={(profile) => void handleConnectProfile(profile)}
         onNewConnection={() =>
@@ -1237,7 +1520,6 @@ export default function App() {
           activeTabId={activePrimaryTab.id}
           sessionsMap={sessionsMap}
           splitEnabled={splitEnabled}
-          darkMode={darkMode}
           safetyStatus={safetyStatus}
           onSelectTab={(id) => {
             setActiveTabId(id);
@@ -1255,7 +1537,10 @@ export default function App() {
             }
           }}
           onNewTab={() => {
-            const nt = makeTab(activePrimaryTab.sessionId, activePrimaryTab.path);
+            const nt = makeTab(activePrimaryTab.sessionId, activePrimaryTab.path, {
+              viewMode: preferences.defaultViewMode,
+              showHidden: preferences.defaultShowHidden,
+            });
             setTabs((prev) => [...prev, nt]);
             setActiveTabId(nt.id);
             setSelectedPrimary([]);
@@ -1265,18 +1550,21 @@ export default function App() {
             setSplitEnabled((prev) => {
               const next = !prev;
               if (next) {
-                setSecondaryTab(makeTab('local', systemInfo?.homedir || '/'));
+                setSecondaryTab(
+                  makeTab('local', systemInfo?.homedir || '/', {
+                    viewMode: preferences.defaultViewMode,
+                    showHidden: preferences.defaultShowHidden,
+                  })
+                );
               } else {
                 setFocusedPane('primary');
               }
               return next;
             });
           }}
-          onToggleTheme={() => setDarkMode((d) => !d)}
-          onChangeLocale={handleChangeLocale}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
-          onOpenSettings={() => setSettingsModal({ open: true, initialTab: 'open-with' })}
+          onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'general' })}
           onOpenSafetyStatus={() => setSafetyStatusOpen(true)}
+          onReconnectSession={(id) => void handleReconnectSession(id)}
         />
 
         {/* Single or Split Dual-Pane File Viewport */}
@@ -1294,6 +1582,9 @@ export default function App() {
                 : []
             }
             hasClipboard={Boolean(clipboard && clipboard.paths.length > 0)}
+            rowDensity={rowDensity}
+            springLoadedDelayMs={springLoadedDelayMs}
+            shortcuts={effectiveShortcuts}
             focusPathSignal={focusedPane === 'primary' ? focusPathSignal : 0}
             focusSearchSignal={focusedPane === 'primary' ? focusSearchSignal : 0}
             renameSignal={focusedPane === 'primary' ? renameSignal : 0}
@@ -1305,7 +1596,7 @@ export default function App() {
             onGoUp={() => navigatePane('primary', getParentPath(activePrimaryTab.path))}
             onSelectPaths={setSelectedPrimary}
             onOpenPreview={(entry, mode) => openFileEntry(activePrimaryTab.sessionId, entry, mode)}
-            onOpenSettings={() => setSettingsModal({ open: true, initialTab: 'open-with' })}
+            onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'open-with' })}
             onOpenProperties={(entry) =>
               setPropertiesTarget({
                 sessionId: activePrimaryTab.sessionId,
@@ -1353,6 +1644,7 @@ export default function App() {
             onDownloadEntries={(entries) =>
               void handleDownload(activePrimaryTab.sessionId, entries)
             }
+            onReconnectSession={(id) => void handleReconnectSession(id)}
             onNotify={notify}
             onEntriesChange={(list) => {
               primaryEntriesRef.current = list;
@@ -1383,6 +1675,9 @@ export default function App() {
                     : []
                 }
                 hasClipboard={Boolean(clipboard && clipboard.paths.length > 0)}
+                rowDensity={rowDensity}
+                springLoadedDelayMs={springLoadedDelayMs}
+                shortcuts={effectiveShortcuts}
                 focusPathSignal={focusedPane === 'secondary' ? focusPathSignal : 0}
                 focusSearchSignal={focusedPane === 'secondary' ? focusSearchSignal : 0}
                 renameSignal={focusedPane === 'secondary' ? renameSignal : 0}
@@ -1394,7 +1689,7 @@ export default function App() {
                 onGoUp={() => navigatePane('secondary', getParentPath(secondaryTab.path))}
                 onSelectPaths={setSelectedSecondary}
                 onOpenPreview={(entry, mode) => openFileEntry(secondaryTab.sessionId, entry, mode)}
-                onOpenSettings={() => setSettingsModal({ open: true, initialTab: 'open-with' })}
+                onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'open-with' })}
                 onOpenProperties={(entry) =>
                   setPropertiesTarget({
                     sessionId: secondaryTab.sessionId,
@@ -1442,6 +1737,7 @@ export default function App() {
                 onDownloadEntries={(entries) =>
                   void handleDownload(secondaryTab.sessionId, entries)
                 }
+                onReconnectSession={(id) => void handleReconnectSession(id)}
                 onNotify={notify}
                 onEntriesChange={(list) => {
                   secondaryEntriesRef.current = list;
@@ -1527,7 +1823,7 @@ export default function App() {
           }}
           onDownload={(entry) => void handleDownload(previewTarget.sessionId, [entry])}
           onSetDefaultMode={(ext, mode) => void handleSetDefaultModeForExt(ext, mode)}
-          onOpenSettings={() => setSettingsModal({ open: true, initialTab: 'open-with' })}
+          onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'open-with' })}
           onNotify={notify}
           onRequestWriteAuth={requestWriteAuthorization}
         />
@@ -1536,42 +1832,25 @@ export default function App() {
       {settingsModal.open && (
         <SettingsModal
           preferences={preferences}
-          initialTab={settingsModal.initialTab}
-          onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
+          initialSection={settingsModal.initialSection}
+          onClose={() => {
+            setThemePreview(null);
+            setSettingsModal((prev) => ({ ...prev, open: false }));
+          }}
           onChangeLocale={handleChangeLocale}
-          onSavePreferences={handleSavePreferences}
+          onPreviewTheme={(nextTheme) => setThemePreview(nextTheme)}
+          onSavePreferences={async (nextPrefs) => {
+            setThemePreview(null);
+            await handleSavePreferences(nextPrefs);
+          }}
           onResetDefaults={async () => {
+            setThemePreview(null);
             await handleSavePreferences({
-              extensionMap: {
-                md: 'markdown',
-                markdown: 'markdown',
-                mdx: 'markdown',
-                ts: 'code',
-                tsx: 'code',
-                js: 'code',
-                jsx: 'code',
-                py: 'code',
-                go: 'code',
-                rs: 'code',
-                sh: 'code',
-                json: 'code',
-                yaml: 'code',
-                yml: 'code',
-                conf: 'code',
-                env: 'editor',
-                txt: 'editor',
-                log: 'code',
-                svg: 'image',
-                png: 'image',
-                jpg: 'image',
-                pdf: 'pdf',
-                mp4: 'media',
-                mp3: 'media',
-              },
-              fallbackTextMode: 'code',
+              ...DEFAULT_PREFERENCES_FALLBACK,
               locale,
             });
           }}
+          onOpenSafetyStatus={() => setSafetyStatusOpen(true)}
         />
       )}
 
@@ -1630,8 +1909,6 @@ export default function App() {
           }}
         />
       )}
-
-      {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
 
       {/* Subtle Toast Notifications */}
       {toasts.length > 0 && (

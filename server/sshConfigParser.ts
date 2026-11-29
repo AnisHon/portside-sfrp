@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ConnectionProfile } from '../src/shared/types.js';
+import type { ConnectionProfile } from '../src/shared/types.ts';
 
 interface RawHostBlock {
   patterns: string[];

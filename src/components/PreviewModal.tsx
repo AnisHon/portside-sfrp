@@ -21,7 +21,9 @@ import type {
   SafetyPrepareRequest,
 } from '../shared/types';
 import { formatBytes, formatDateTime, getOpenModeOptions } from '../utils/format';
+import { ArchiveViewer } from './ArchiveViewer';
 import { CodeViewer } from './CodeViewer';
+import { CustomSelect } from './CustomSelect';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface PreviewModalProps {
@@ -39,7 +41,7 @@ interface PreviewModalProps {
   onRequestWriteAuth: (req: SafetyPrepareRequest) => Promise<string | null>;
 }
 
-const PREVIEW_VIEW_MODES: OpenMode[] = ['markdown', 'code', 'editor', 'image', 'media', 'pdf', 'hex'];
+const PREVIEW_VIEW_MODES: OpenMode[] = ['archive', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'hex'];
 
 export function PreviewModal({
   sessionId,
@@ -269,22 +271,23 @@ export function PreviewModal({
               <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
                 {t('previewModal.openWithLabel')}
               </span>
-              <select
+              <CustomSelect<OpenMode>
                 value={activeMode}
-                onChange={(e) => {
-                  setConfirmed(false);
-                  setActiveMode(e.target.value as OpenMode);
-                }}
-                className="h-7 px-2 rounded-md bg-white dark:bg-[#12151C] border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500 cursor-pointer"
-              >
-                {getOpenModeOptions(t)
+                size="sm"
+                menuMinWidth={210}
+                ariaLabel={t('previewModal.openWithLabel')}
+                options={getOpenModeOptions(t)
                   .filter((o) => PREVIEW_VIEW_MODES.includes(o.id))
-                  .map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-              </select>
+                  .map((opt) => ({
+                    value: opt.id,
+                    label: opt.label,
+                    description: opt.description,
+                  }))}
+                onChange={(nextMode) => {
+                  setConfirmed(false);
+                  setActiveMode(nextMode);
+                }}
+              />
             </div>
 
             {ext && (
@@ -468,6 +471,14 @@ export function PreviewModal({
                 </div>
               </div>
             </div>
+          ) : activeMode === 'archive' || data.kind === 'archive' ? (
+            <ArchiveViewer
+              sessionId={sessionId}
+              archivePath={entry.path}
+              archiveName={entry.name}
+              darkMode={darkMode}
+              onNotify={onNotify}
+            />
           ) : activeMode === 'image' || data.kind === 'image' ? (
             <div className="h-full flex items-center justify-center p-6">
               <img

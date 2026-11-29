@@ -38,6 +38,8 @@ export interface ConnectionPayload {
   clearSavedPassphrase?: boolean;
 }
 
+export type SessionStatus = 'connected' | 'disconnected' | 'reconnecting';
+
 export interface SessionInfo {
   sessionId: string;
   type: 'local' | 'sftp';
@@ -49,6 +51,9 @@ export interface SessionInfo {
   platform?: string;
   connectedAt: number;
   profileId?: string;
+  status?: SessionStatus;
+  disconnectedAt?: number;
+  disconnectReason?: string;
 }
 
 export interface HostKeyChallenge {
@@ -131,21 +136,54 @@ export type OpenMode =
   | 'image'
   | 'media'
   | 'pdf'
+  | 'archive'
   | 'hex'
   | 'download';
 
 export type LocaleCode = 'en' | 'zh-CN';
+export type ThemeMode = 'light' | 'dark' | 'system';
+export type RowDensity = 'comfortable' | 'compact';
+export type DefaultConflictPolicy = 'ask' | ConflictAction;
+
+export type ShortcutActionId =
+  | 'quickLook'
+  | 'rename'
+  | 'newFolder'
+  | 'copy'
+  | 'cut'
+  | 'selectAll'
+  | 'delete'
+  | 'toggleHidden'
+  | 'focusPath'
+  | 'focusSearch'
+  | 'newTab'
+  | 'closeTab'
+  | 'toggleSplit'
+  | 'refresh'
+  | 'properties'
+  | 'goBack'
+  | 'goForward'
+  | 'goUp'
+  | 'openSettings';
 
 export interface FileOpenPreferences {
   extensionMap: Record<string, OpenMode>;
   fallbackTextMode: 'code' | 'editor';
   locale?: LocaleCode;
+  theme?: ThemeMode;
+  showSandboxServer?: boolean;
+  rowDensity?: RowDensity;
+  defaultViewMode?: 'list' | 'grid';
+  defaultShowHidden?: boolean;
+  defaultConflictPolicy?: DefaultConflictPolicy;
+  springLoadedDelayMs?: number;
+  shortcuts?: Partial<Record<ShortcutActionId, string>>;
 }
 
 export type PreviewPolicy = 'load' | 'confirm' | 'reject';
 
 export interface PreviewResponse {
-  kind: 'text' | 'markdown' | 'image' | 'audio' | 'video' | 'pdf' | 'binary';
+  kind: 'text' | 'markdown' | 'image' | 'audio' | 'video' | 'pdf' | 'archive' | 'binary';
   policy: PreviewPolicy;
   mimeType: string;
   size: number;
@@ -173,6 +211,46 @@ export interface PreviewChunkResponse {
   hasMore: boolean;
   content?: string;
   hexPreview?: string;
+}
+
+export type ArchiveInspectMethod =
+  | 'zip-range-index'
+  | 'remote-stdout-stream'
+  | 'stream-parse';
+
+export interface ArchiveEntry {
+  path: string;
+  name: string;
+  kind: 'file' | 'directory' | 'symlink';
+  size: number;
+  compressedSize?: number;
+  mtime?: number;
+  compressionMethod?: string;
+  encrypted?: boolean;
+}
+
+export interface ArchiveListResponse {
+  format: string;
+  method: ArchiveInspectMethod;
+  archiveSize: number;
+  totalEntries: number;
+  totalUncompressedSize: number;
+  truncated: boolean;
+  entries: ArchiveEntry[];
+}
+
+export interface ArchiveEntryPreviewResponse {
+  entryPath: string;
+  name: string;
+  kind: 'text' | 'markdown' | 'image' | 'binary';
+  mimeType: string;
+  size: number;
+  truncated: boolean;
+  language?: string;
+  content?: string;
+  hexPreview?: string;
+  streamUrl?: string;
+  method: ArchiveInspectMethod;
 }
 
 export interface SearchResultEntry extends FileEntry {

@@ -6,6 +6,7 @@ import {
   Loader2,
   RefreshCw,
   Upload,
+  WifiOff,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -14,19 +15,23 @@ import { useI18n } from '../i18n';
 import type {
   FileEntry,
   OpenMode,
+  RowDensity,
   SafetyPrepareRequest,
   SearchJob,
   SearchResultEntry,
   SessionInfo,
+  ShortcutActionId,
 } from '../shared/types';
 import {
   describeFileKind,
   formatBytes,
   formatDateTime,
   getOpenModeOptions,
+  getParentPath,
   sortEntries,
   type SortField,
 } from '../utils/format';
+import { formatShortcutDisplay } from '../utils/shortcuts';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { FileIcon } from './FileIcon';
 import { PaneToolbar } from './PaneToolbar';
@@ -38,6 +43,25 @@ export interface InternalDragPayload {
   sourcePaths: string[];
 }
 
+// Shared module-level tracker so dragover (which cannot read dataTransfer payload)
+// knows which internal paths are currently being dragged across panes.
+let activeInternalDrag: InternalDragPayload | null = null;
+
+function normalizePathForCompare(p: string): string {
+  if (!p) return '/';
+  const unified = p.replace(/\\/g, '/');
+  if (unified === '/') return '/';
+  return unified.replace(/\/+$/, '');
+}
+
+function isSameOrDescendantPath(candidatePath: string, ancestorPath: string): boolean {
+  const cand = normalizePathForCompare(candidatePath);
+  const anc = normalizePathForCompare(ancestorPath);
+  if (cand === anc) return true;
+  const prefix = anc === '/' ? '/' : `${anc}/`;
+  return cand.startsWith(prefix);
+}
+
 interface FilePaneProps {
   paneId: 'primary' | 'secondary';
   isFocused: boolean;
@@ -47,6 +71,9 @@ interface FilePaneProps {
   selectedPaths: string[];
   cutPaths: string[];
   hasClipboard: boolean;
+  rowDensity: RowDensity;
+  springLoadedDelayMs: number;
+  shortcuts: Record<ShortcutActionId, string>;
   focusPathSignal: number;
   focusSearchSignal: number;
   renameSignal: number;
@@ -70,6 +97,7 @@ interface FilePaneProps {
   onInternalDrop: (payload: InternalDragPayload, targetDir: string, copyMode: boolean) => void;
   onUploadFiles: (files: { file: File; relativePath: string }[], targetDir: string) => void;
   onDownloadEntries: (entries: FileEntry[]) => void;
+  onReconnectSession: (sessionId: string) => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
   onEntriesChange?: (entries: FileEntry[]) => void;
   onMutated?: () => void;
@@ -83,7 +111,6 @@ interface FilePaneProps {
   ) => () => void;
 }
 
-const ROW_HEIGHT = 36;
 const OVERSCAN = 14;
 
 export function FilePane({
@@ -95,6 +122,9 @@ export function FilePane({
   selectedPaths,
   cutPaths,
   hasClipboard,
+  rowDensity,
+  springLoadedDelayMs,
+  shortcuts,
   focusPathSignal,
   focusSearchSignal,
   renameSignal,
@@ -118,6 +148,7 @@ export function FilePane({
   onInternalDrop,
   onUploadFiles,
   onDownloadEntries,
+  onReconnectSession,
   onNotify,
   onEntriesChange,
   onMutated,
@@ -128,6 +159,10 @@ export function FilePane({
   registerSearchMatchListener,
 }: FilePaneProps) {
   const { t } = useI18n();
+  const rowHeight = rowDensity === 'compact' ? 28 : 36;
+  const isSessionDisconnected = session?.type === 'sftp' && session.status === 'disconnected';
+  const isSessionReconnecting = session?.type === 'sftp' && session.status === 'reconnecting';
+
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [searchResults, setSearchResults] = useState<SearchResultEntry[] | null>(null);
   const [activeSearchId, setActiveSearchId] = useState<string | null>(null);
@@ -137,6 +172,7 @@ export function FilePane({
   const [renameDraft, setRenameDraft] = useState('');
   const [dragOverCanvas, setDragOverCanvas] = useState(false);
   const [dragOverFolderPath, setDragOverFolderPath] = useState<string | null>(null);
+  const [springTargetPath, setSpringTargetPath] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entry: FileEntry | null } | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
@@ -151,6 +187,25 @@ export function FilePane({
   const activeSearchIdRef = useRef<string | null>(null);
   const searchEpochRef = useRef(0);
   const searchUnsubRef = useRef<(() => void) | null>(null);
+  const springTimerRef = useRef<number | null>(null);
+  const springPathRef = useRef<string | null>(null);
+
+  const clearSpringTimer = useCallback(() => {
+    if (springTimerRef.current !== null) {
+      window.clearTimeout(springTimerRef.current);
+      springTimerRef.current = null;
+    }
+    springPathRef.current = null;
+    setSpringTargetPath(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (springTimerRef.current !== null) {
+        window.clearTimeout(springTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeSearchJob = useMemo(
     () => (activeSearchId ? searchJobs.find((j) => j.id === activeSearchId) ?? null : null),
@@ -240,7 +295,7 @@ export function FilePane({
 
   // Real-time directory watcher SSE (fs.watch on local FS, smart signature watch on SFTP)
   useEffect(() => {
-    if (!tab.sessionId || !tab.path) return;
+    if (!tab.sessionId || !tab.path || isSessionDisconnected || isSessionReconnecting) return;
     const url = `/api/fs/watch?sessionId=${encodeURIComponent(tab.sessionId)}&path=${encodeURIComponent(tab.path)}`;
     const es = new EventSource(url);
     es.addEventListener('change', () => {
@@ -249,7 +304,7 @@ export function FilePane({
     return () => {
       es.close();
     };
-  }, [tab.sessionId, tab.path]);
+  }, [tab.sessionId, tab.path, isSessionDisconnected, isSessionReconnecting]);
 
   // Auto-refresh when returning focus to the window (e.g. after editing in Finder/Dolphin/Terminal)
   useEffect(() => {
@@ -478,6 +533,47 @@ export function FilePane({
     }
   };
 
+  const canDropOntoFolder = useCallback(
+    (folderPath: string): boolean => {
+      if (!activeInternalDrag) return true;
+      if (activeInternalDrag.sourceSessionId !== tab.sessionId) return true;
+      return !activeInternalDrag.sourcePaths.some((src) =>
+        isSameOrDescendantPath(folderPath, src)
+      );
+    },
+    [tab.sessionId]
+  );
+
+  const scheduleSpringOpen = useCallback(
+    (folderPath: string) => {
+      if (springLoadedDelayMs <= 0) return;
+      if (!canDropOntoFolder(folderPath)) return;
+      if (springPathRef.current === folderPath) return;
+
+      clearSpringTimer();
+      springPathRef.current = folderPath;
+      setSpringTargetPath(folderPath);
+      springTimerRef.current = window.setTimeout(() => {
+        springTimerRef.current = null;
+        springPathRef.current = null;
+        setSpringTargetPath(null);
+        setDragOverFolderPath(null);
+        setDragOverCanvas(false);
+        detachAndCancelActiveSearch();
+        onUpdateTab({ searchQuery: '' });
+        onNavigate(folderPath);
+      }, springLoadedDelayMs);
+    },
+    [
+      springLoadedDelayMs,
+      canDropOntoFolder,
+      clearSpringTimer,
+      detachAndCancelActiveSearch,
+      onUpdateTab,
+      onNavigate,
+    ]
+  );
+
   const handleRowDragStart = (entry: FileEntry, e: React.DragEvent) => {
     const dragEntries = selectedSet.has(entry.path) ? selectedEntries : [entry];
     if (!selectedSet.has(entry.path)) {
@@ -489,23 +585,123 @@ export function FilePane({
       sourceSessionId: tab.sessionId,
       sourcePaths: dragEntries.map((item) => item.path),
     };
+    activeInternalDrag = payload;
     e.dataTransfer.setData('application/x-portside-drag', JSON.stringify(payload));
     e.dataTransfer.setData('text/plain', dragEntries.map((item) => item.path).join('\n'));
     e.dataTransfer.effectAllowed = 'copyMove';
+
+    // Custom multi-item drag ghost showing multiple filenames + count badge
+    if (dragEntries.length > 1) {
+      const isDark = document.documentElement.classList.contains('dark');
+      const ghost = document.createElement('div');
+      ghost.style.position = 'fixed';
+      ghost.style.top = '-1000px';
+      ghost.style.left = '-1000px';
+      ghost.style.zIndex = '99999';
+      ghost.style.pointerEvents = 'none';
+      ghost.style.minWidth = '216px';
+      ghost.style.maxWidth = '276px';
+      ghost.style.padding = '9px 12px';
+      ghost.style.borderRadius = '10px';
+      ghost.style.fontFamily = 'Inter, system-ui, -apple-system, sans-serif';
+      ghost.style.background = isDark ? '#1E2430' : '#FFFFFF';
+      ghost.style.color = isDark ? '#F1F5F9' : '#0F172A';
+      ghost.style.border = isDark ? '1px solid #334155' : '1px solid #CBD5E1';
+      ghost.style.boxShadow = isDark
+        ? '0 10px 26px rgba(0,0,0,0.55), 5px 5px 0 -1px #151922, 5px 5px 0 0 #334155'
+        : '0 10px 26px rgba(15,23,42,0.18), 5px 5px 0 -1px #F1F5F9, 5px 5px 0 0 #CBD5E1';
+
+      const header = document.createElement('div');
+      header.style.display = 'flex';
+      header.style.alignItems = 'center';
+      header.style.justifyContent = 'space-between';
+      header.style.gap = '10px';
+      header.style.marginBottom = '5px';
+
+      const title = document.createElement('span');
+      title.textContent = t('drag.multiDragBadge', { count: dragEntries.length });
+      title.style.fontSize = '12px';
+      title.style.fontWeight = '600';
+
+      const badge = document.createElement('span');
+      badge.textContent = String(dragEntries.length);
+      badge.style.display = 'inline-flex';
+      badge.style.alignItems = 'center';
+      badge.style.justifyContent = 'center';
+      badge.style.minWidth = '22px';
+      badge.style.height = '20px';
+      badge.style.padding = '0 6px';
+      badge.style.borderRadius = '9999px';
+      badge.style.background = '#2563EB';
+      badge.style.color = '#FFFFFF';
+      badge.style.fontSize = '11px';
+      badge.style.fontWeight = '700';
+
+      header.appendChild(title);
+      header.appendChild(badge);
+      ghost.appendChild(header);
+
+      const list = document.createElement('div');
+      list.style.display = 'flex';
+      list.style.flexDirection = 'column';
+      list.style.gap = '2px';
+
+      const previewSlice = dragEntries.slice(0, 3);
+      for (const item of previewSlice) {
+        const line = document.createElement('div');
+        line.textContent = `${item.kind === 'directory' ? '📁 ' : '📄 '}${item.name}`;
+        line.style.fontSize = '11.5px';
+        line.style.whiteSpace = 'nowrap';
+        line.style.overflow = 'hidden';
+        line.style.textOverflow = 'ellipsis';
+        line.style.color = isDark ? '#CBD5E1' : '#334155';
+        list.appendChild(line);
+      }
+
+      if (dragEntries.length > previewSlice.length) {
+        const more = document.createElement('div');
+        more.textContent = t('drag.multiDragMore', {
+          more: dragEntries.length - previewSlice.length,
+        });
+        more.style.fontSize = '11px';
+        more.style.marginTop = '1px';
+        more.style.color = isDark ? '#94A3B8' : '#64748B';
+        list.appendChild(more);
+      }
+
+      ghost.appendChild(list);
+      document.body.appendChild(ghost);
+      e.dataTransfer.setDragImage(ghost, 20, 20);
+      window.setTimeout(() => {
+        ghost.remove();
+      }, 0);
+    }
 
     // Enable outbound drag-to-desktop / Finder / Dolphin via Chromium DownloadURL for single remote/local file
     if (dragEntries.length === 1 && dragEntries[0].kind === 'file') {
       const f = dragEntries[0];
       const downloadUrl = api.getDownloadFileUrl(tab.sessionId, f.path);
-      e.dataTransfer.setData('DownloadURL', `${f.mimeType || 'application/octet-stream'}:${f.name}:${downloadUrl}`);
+      e.dataTransfer.setData(
+        'DownloadURL',
+        `${f.mimeType || 'application/octet-stream'}:${f.name}:${downloadUrl}`
+      );
     }
+  };
+
+  const handleRowDragEnd = () => {
+    activeInternalDrag = null;
+    clearSpringTimer();
+    setDragOverCanvas(false);
+    setDragOverFolderPath(null);
   };
 
   const handleDropToTarget = async (e: React.DragEvent, targetDir: string) => {
     e.preventDefault();
     e.stopPropagation();
+    clearSpringTimer();
     setDragOverCanvas(false);
     setDragOverFolderPath(null);
+    activeInternalDrag = null;
     onFocusPane();
 
     const internalRaw = e.dataTransfer.getData('application/x-portside-drag');
@@ -514,6 +710,24 @@ export function FilePane({
         const payload = JSON.parse(internalRaw) as InternalDragPayload;
         if (payload.type === 'portside-internal-drag' && payload.sourcePaths.length > 0) {
           const copyMode = e.altKey || e.ctrlKey || payload.sourceSessionId !== tab.sessionId;
+          const normTarget = normalizePathForCompare(targetDir);
+
+          // No-op guard: if moving within the same session, never move an item into its own parent
+          // folder, onto itself, or inside one of its own descendants!
+          if (!copyMode && payload.sourceSessionId === tab.sessionId) {
+            const effectivePaths = payload.sourcePaths.filter((srcPath) => {
+              const parentNorm = normalizePathForCompare(getParentPath(srcPath));
+              if (parentNorm === normTarget) return false;
+              if (isSameOrDescendantPath(normTarget, srcPath)) return false;
+              return true;
+            });
+            if (effectivePaths.length === 0) {
+              return;
+            }
+            onInternalDrop({ ...payload, sourcePaths: effectivePaths }, targetDir, false);
+            return;
+          }
+
           onInternalDrop(payload, targetDir, copyMode);
           return;
         }
@@ -543,7 +757,12 @@ export function FilePane({
     const entry = contextMenu?.entry;
     if (!entry) {
       return [
-        { id: 'new-folder', label: t('contextMenu.newFolder'), shortcut: '⇧⌘N', onClick: onNewFolder },
+        {
+          id: 'new-folder',
+          label: t('contextMenu.newFolder'),
+          shortcut: formatShortcutDisplay(shortcuts.newFolder),
+          onClick: onNewFolder,
+        },
         { id: 'new-file', label: t('contextMenu.newFile'), onClick: onNewFile },
         {
           id: 'upload-files',
@@ -559,7 +778,7 @@ export function FilePane({
         {
           id: 'paste',
           label: t('contextMenu.pasteHere'),
-          shortcut: '⌘V',
+          shortcut: formatShortcutDisplay('Mod+V'),
           disabled: !hasClipboard,
           dividerBefore: true,
           onClick: onPaste,
@@ -567,10 +786,15 @@ export function FilePane({
         {
           id: 'toggle-hidden',
           label: tab.showHidden ? t('contextMenu.hideDotfiles') : t('contextMenu.showDotfiles'),
-          shortcut: '⇧⌘.',
+          shortcut: formatShortcutDisplay(shortcuts.toggleHidden),
           onClick: () => onUpdateTab({ showHidden: !tab.showHidden }),
         },
-        { id: 'refresh', label: t('contextMenu.refreshDir'), shortcut: 'F5', onClick: () => void loadDirectory() },
+        {
+          id: 'refresh',
+          label: t('contextMenu.refreshDir'),
+          shortcut: formatShortcutDisplay(shortcuts.refresh),
+          onClick: () => void loadDirectory(),
+        },
       ];
     }
 
@@ -583,7 +807,7 @@ export function FilePane({
       items.push({
         id: 'open',
         label: isDir ? t('contextMenu.openDir') : t('contextMenu.openDefault'),
-        shortcut: isDir ? '↵' : 'Space',
+        shortcut: isDir ? '↵' : formatShortcutDisplay(shortcuts.quickLook),
         onClick: () => (isDir ? onNavigate(single.path) : onOpenPreview(single)),
       });
       if (!isDir) {
@@ -614,20 +838,20 @@ export function FilePane({
     items.push({
       id: 'copy',
       label: t('contextMenu.copy'),
-      shortcut: '⌘C',
+      shortcut: formatShortcutDisplay(shortcuts.copy),
       dividerBefore: true,
       onClick: () => onCopy(targets),
     });
     items.push({
       id: 'cut',
       label: t('contextMenu.cut'),
-      shortcut: '⌘X',
+      shortcut: formatShortcutDisplay(shortcuts.cut),
       onClick: () => onCut(targets),
     });
     items.push({
       id: 'paste',
       label: t('contextMenu.pasteHere'),
-      shortcut: '⌘V',
+      shortcut: formatShortcutDisplay('Mod+V'),
       disabled: !hasClipboard,
       onClick: onPaste,
     });
@@ -635,7 +859,7 @@ export function FilePane({
       items.push({
         id: 'rename',
         label: t('contextMenu.rename'),
-        shortcut: 'F2',
+        shortcut: formatShortcutDisplay(shortcuts.rename),
         dividerBefore: true,
         onClick: () => startRename(single),
       });
@@ -658,14 +882,14 @@ export function FilePane({
       items.push({
         id: 'props',
         label: t('contextMenu.properties'),
-        shortcut: '⌘I',
+        shortcut: formatShortcutDisplay(shortcuts.properties),
         onClick: () => onOpenProperties(single),
       });
     }
     items.push({
       id: 'delete',
       label: targets.length > 1 ? t('contextMenu.deleteSelected', { count: targets.length }) : t('contextMenu.delete'),
-      shortcut: 'Del',
+      shortcut: formatShortcutDisplay(shortcuts.delete),
       danger: true,
       dividerBefore: true,
       onClick: () => onDelete(targets),
@@ -676,10 +900,10 @@ export function FilePane({
 
   // Virtualization slice for List mode
   const totalRows = visibleEntries.length;
-  const startRow = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-  const endRow = Math.min(totalRows, Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN);
-  const topSpacer = startRow * ROW_HEIGHT;
-  const bottomSpacer = Math.max(0, (totalRows - endRow) * ROW_HEIGHT);
+  const startRow = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
+  const endRow = Math.min(totalRows, Math.ceil((scrollTop + viewportHeight) / rowHeight) + OVERSCAN);
+  const topSpacer = startRow * rowHeight;
+  const bottomSpacer = Math.max(0, (totalRows - endRow) * rowHeight);
 
   const renderSortIcon = (field: SortField) => {
     if (tab.sortField !== field) return null;
@@ -780,6 +1004,41 @@ export function FilePane({
         onUploadFilesClick={() => fileUploadRef.current?.click()}
         onUploadFolderClick={() => folderUploadRef.current?.click()}
       />
+
+      {/* Disconnected SSH/SFTP Session Banner */}
+      {(isSessionDisconnected || isSessionReconnecting) && session && (
+        <div className="px-3.5 py-2 border-b border-amber-300/80 dark:border-amber-800/70 bg-amber-50/95 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-2.5 text-xs shrink-0">
+          <div className="flex items-center gap-2 min-w-0 text-amber-900 dark:text-amber-200">
+            {isSessionReconnecting ? (
+              <Loader2 size={14} className="animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
+            ) : (
+              <WifiOff size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            )}
+            <div className="min-w-0">
+              <div className="font-medium truncate">
+                {t('filePane.sessionDisconnectedBanner', { label: session.label })}
+                {session.disconnectReason ? ` (${session.disconnectReason})` : ''}
+              </div>
+              <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80 truncate">
+                {t('filePane.sessionDisconnectedHint')}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isSessionReconnecting}
+            onClick={() => onReconnectSession(session.sessionId)}
+            className="h-7 px-3 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {isSessionReconnecting ? (
+              <Loader2 size={12.5} className="animate-spin" />
+            ) : (
+              <RefreshCw size={12.5} />
+            )}
+            {isSessionReconnecting ? t('filePane.reconnectingBtn') : t('filePane.reconnectNowBtn')}
+          </button>
+        </div>
+      )}
 
       {/* Search Mode / Live Progress Banner */}
       {searchResults !== null && (
@@ -905,9 +1164,10 @@ export function FilePane({
           setDragOverCanvas(true);
         }}
         onDragLeave={(e) => {
-          if (e.currentTarget === e.target) {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setDragOverCanvas(false);
             setDragOverFolderPath(null);
+            clearSpringTimer();
           }
         }}
         onDrop={(e) => void handleDropToTarget(e, tab.path)}
@@ -928,21 +1188,38 @@ export function FilePane({
           </div>
         ) : error ? (
           <div className="h-full flex flex-col items-center justify-center p-8 text-center">
-            <AlertCircle size={32} className="text-red-500 mb-3" />
+            {isSessionDisconnected ? (
+              <WifiOff size={32} className="text-amber-500 mb-3" />
+            ) : (
+              <AlertCircle size={32} className="text-red-500 mb-3" />
+            )}
             <div className="text-sm font-medium text-slate-900 dark:text-slate-100 mb-1">
-              {t('filePane.loadFailedTitle')}
+              {isSessionDisconnected && session
+                ? t('filePane.sessionDisconnectedBanner', { label: session.label })
+                : t('filePane.loadFailedTitle')}
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 max-w-md mb-4">
               {error}
             </div>
-            <button
-              type="button"
-              onClick={() => void loadDirectory()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
-            >
-              <RefreshCw size={13} />
-              {t('common.retry')}
-            </button>
+            {isSessionDisconnected && session ? (
+              <button
+                type="button"
+                onClick={() => onReconnectSession(session.sessionId)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-amber-600 text-white hover:bg-amber-700 cursor-pointer"
+              >
+                <RefreshCw size={13} />
+                {t('filePane.reconnectNowBtn')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loadDirectory()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+              >
+                <RefreshCw size={13} />
+                {t('common.retry')}
+              </button>
+            )}
           </div>
         ) : visibleEntries.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center p-8 text-center">
@@ -1010,6 +1287,7 @@ export function FilePane({
               const isCut = cutSet.has(entry.path);
               const isRenaming = renamingPath === entry.path;
               const isFolderDropTarget = dragOverFolderPath === entry.path;
+              const isSpringing = springTargetPath === entry.path;
               const isDir = entry.kind === 'directory' || (entry.kind === 'symlink' && entry.symlinkIsDir);
               const relPath = (entry as SearchResultEntry).relativePath;
 
@@ -1018,26 +1296,37 @@ export function FilePane({
                   key={entry.path}
                   draggable={!isRenaming}
                   onDragStart={(e) => handleRowDragStart(entry, e)}
+                  onDragEnd={handleRowDragEnd}
                   onDragOver={(e) => {
-                    if (isDir) {
+                    if (isDir && canDropOntoFolder(entry.path)) {
                       e.preventDefault();
                       e.stopPropagation();
                       setDragOverFolderPath(entry.path);
+                      scheduleSpringOpen(entry.path);
                     }
                   }}
-                  onDragLeave={() => {
-                    if (dragOverFolderPath === entry.path) setDragOverFolderPath(null);
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      if (dragOverFolderPath === entry.path) setDragOverFolderPath(null);
+                      if (springPathRef.current === entry.path) clearSpringTimer();
+                    }
                   }}
                   onDrop={(e) => {
-                    if (isDir) void handleDropToTarget(e, entry.path);
+                    if (isDir && canDropOntoFolder(entry.path)) {
+                      void handleDropToTarget(e, entry.path);
+                    }
                   }}
                   onClick={(e) => handleItemClick(entry, idx, e)}
                   onDoubleClick={() => !isRenaming && handleItemDoubleClick(entry)}
                   onContextMenu={(e) => handleContextMenu(e, entry)}
-                  style={{ height: ROW_HEIGHT }}
-                  className={`px-3 grid grid-cols-[minmax(200px,1fr)_96px_142px_102px_104px] items-center text-[13px] border-b border-slate-100 dark:border-slate-800/50 transition-colors cursor-default ${
+                  style={{ height: rowHeight }}
+                  className={`px-3 grid grid-cols-[minmax(200px,1fr)_96px_142px_102px_104px] items-center ${
+                    rowDensity === 'compact' ? 'text-[12.5px]' : 'text-[13px]'
+                  } border-b border-slate-100 dark:border-slate-800/50 transition-colors cursor-default ${
                     isFolderDropTarget
-                      ? 'bg-blue-100 dark:bg-blue-900/50 ring-1 ring-inset ring-blue-500'
+                      ? isSpringing
+                        ? 'bg-blue-100 dark:bg-blue-900/60 ring-2 ring-inset ring-blue-500'
+                        : 'bg-blue-100 dark:bg-blue-900/50 ring-1 ring-inset ring-blue-500'
                       : isSelected
                         ? isFocused
                           ? 'bg-blue-600 text-white'
@@ -1049,7 +1338,7 @@ export function FilePane({
                   <div className="flex items-center gap-2.5 min-w-0 pr-2">
                     <FileIcon
                       entry={entry}
-                      size={17}
+                      size={rowDensity === 'compact' ? 15 : 17}
                       className={isSelected && isFocused ? '!text-white !fill-white/20' : ''}
                     />
                     {isRenaming ? (
@@ -1085,6 +1374,11 @@ export function FilePane({
                             }`}
                           >
                             → {entry.symlinkTarget}
+                          </span>
+                        )}
+                        {isSpringing && (
+                          <span className="ml-auto text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-blue-600 text-white animate-pulse shrink-0">
+                            {t('filePane.springOpening')}
                           </span>
                         )}
                       </div>
@@ -1140,31 +1434,41 @@ export function FilePane({
               const isCut = cutSet.has(entry.path);
               const isRenaming = renamingPath === entry.path;
               const isDir = entry.kind === 'directory' || (entry.kind === 'symlink' && entry.symlinkIsDir);
+              const isSpringing = springTargetPath === entry.path;
 
               return (
                 <div
                   key={entry.path}
                   draggable={!isRenaming}
                   onDragStart={(e) => handleRowDragStart(entry, e)}
+                  onDragEnd={handleRowDragEnd}
                   onDragOver={(e) => {
-                    if (isDir) {
+                    if (isDir && canDropOntoFolder(entry.path)) {
                       e.preventDefault();
                       e.stopPropagation();
                       setDragOverFolderPath(entry.path);
+                      scheduleSpringOpen(entry.path);
                     }
                   }}
-                  onDragLeave={() => {
-                    if (dragOverFolderPath === entry.path) setDragOverFolderPath(null);
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      if (dragOverFolderPath === entry.path) setDragOverFolderPath(null);
+                      if (springPathRef.current === entry.path) clearSpringTimer();
+                    }
                   }}
                   onDrop={(e) => {
-                    if (isDir) void handleDropToTarget(e, entry.path);
+                    if (isDir && canDropOntoFolder(entry.path)) {
+                      void handleDropToTarget(e, entry.path);
+                    }
                   }}
                   onClick={(e) => handleItemClick(entry, idx, e)}
                   onDoubleClick={() => !isRenaming && handleItemDoubleClick(entry)}
                   onContextMenu={(e) => handleContextMenu(e, entry)}
                   className={`flex flex-col items-center p-2.5 rounded-lg text-center transition-colors cursor-default ${
                     dragOverFolderPath === entry.path
-                      ? 'bg-blue-100 dark:bg-blue-900/50 ring-1 ring-blue-500'
+                      ? isSpringing
+                        ? 'bg-blue-100 dark:bg-blue-900/60 ring-2 ring-blue-500 animate-pulse'
+                        : 'bg-blue-100 dark:bg-blue-900/50 ring-1 ring-blue-500'
                       : isSelected
                         ? isFocused
                           ? 'bg-blue-600 text-white'

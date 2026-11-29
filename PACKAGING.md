@@ -58,5 +58,5 @@ npm run build:desktop
 
 上述命令会分别生成：
 - `dist/` — 前端生产静态资源
-- `dist-electron/server.mjs` — 打包后的 Express + SSH2/SFTP 后端引擎
+- `dist-electron/server.cjs` — 打包后的 Express + SSH2/SFTP 后端引擎
 - `dist-electron/main.cjs` & `dist-electron/preload.cjs` — Electron 桌面主进程与预加载桥接脚本

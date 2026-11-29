@@ -1,5 +1,4 @@
 import { Code2, Download, Eye } from 'lucide-react';
-import mermaid from 'mermaid';
 import { useEffect, useId, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -21,6 +20,8 @@ function MermaidDiagram({ code, darkMode }: { code: string; darkMode: boolean })
 
     const renderChart = async () => {
       try {
+        const { default: mermaid } = await import('mermaid');
+        if (!active) return;
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: 'strict',

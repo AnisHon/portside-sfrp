@@ -1,19 +1,17 @@
 import {
   Columns2,
-  Globe,
   HardDrive,
-  Keyboard,
+  Loader2,
   Lock,
   LockOpen,
-  Moon,
   Plus,
   Server,
-  SlidersHorizontal,
-  Sun,
+  Settings,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
-import type { LocaleCode, SafetyStatusResponse, SessionInfo } from '../shared/types';
+import type { SafetyStatusResponse, SessionInfo } from '../shared/types';
 import { getBaseName } from '../utils/format';
 
 export interface WorkspaceTab {
@@ -34,17 +32,14 @@ interface TabBarProps {
   activeTabId: string;
   sessionsMap: Map<string, SessionInfo>;
   splitEnabled: boolean;
-  darkMode: boolean;
   safetyStatus: SafetyStatusResponse | null;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewTab: () => void;
   onToggleSplit: () => void;
-  onToggleTheme: () => void;
-  onChangeLocale: (next: LocaleCode) => void;
-  onOpenShortcuts: () => void;
   onOpenSettings: () => void;
   onOpenSafetyStatus: () => void;
+  onReconnectSession: (sessionId: string) => void;
 }
 
 export function TabBar({
@@ -52,21 +47,16 @@ export function TabBar({
   activeTabId,
   sessionsMap,
   splitEnabled,
-  darkMode,
   safetyStatus,
   onSelectTab,
   onCloseTab,
   onNewTab,
   onToggleSplit,
-  onToggleTheme,
-  onChangeLocale,
-  onOpenShortcuts,
   onOpenSettings,
   onOpenSafetyStatus,
+  onReconnectSession,
 }: TabBarProps) {
-  const { locale, locales, t } = useI18n();
-  const currentLocaleMeta = locales.find((l) => l.code === locale) || locales[0];
-  const nextLocaleMeta = locales[(locales.findIndex((l) => l.code === locale) + 1) % locales.length] || locales[0];
+  const { t } = useI18n();
 
   return (
     <div className="h-11 bg-[#EAECEF] dark:bg-[#11141A] border-b border-slate-200 dark:border-slate-800/90 flex items-center px-2 gap-1.5 select-none shrink-0">
@@ -76,6 +66,8 @@ export function TabBar({
           const isActive = tab.id === activeTabId;
           const sess = sessionsMap.get(tab.sessionId);
           const isRemote = sess?.type === 'sftp';
+          const isDisconnected = isRemote && sess?.status === 'disconnected';
+          const isReconnecting = isRemote && sess?.status === 'reconnecting';
           const folderTitle = getBaseName(tab.path);
           const hostPrefix = isRemote ? sess.label : t('app.localShort');
 
@@ -89,20 +81,44 @@ export function TabBar({
                   onCloseTab(tab.id);
                 }
               }}
-              className={`group flex items-center gap-2 h-8 px-2.5 rounded-md max-w-[210px] min-w-[126px] text-[12.5px] transition-colors cursor-pointer shrink-0 ${
+              className={`group flex items-center gap-2 h-8 px-2.5 rounded-md max-w-[224px] min-w-[126px] text-[12.5px] transition-colors cursor-pointer shrink-0 ${
                 isActive
-                  ? 'bg-white dark:bg-[#1B1F28] text-slate-900 dark:text-slate-100 font-medium shadow-[0_1px_2px_rgba(15,23,42,0.06)] border border-slate-200/90 dark:border-slate-700/80'
+                  ? isDisconnected
+                    ? 'bg-white dark:bg-[#1B1F28] text-slate-900 dark:text-slate-100 font-medium shadow-[0_1px_2px_rgba(15,23,42,0.06)] border border-amber-400/90 dark:border-amber-700/80'
+                    : 'bg-white dark:bg-[#1B1F28] text-slate-900 dark:text-slate-100 font-medium shadow-[0_1px_2px_rgba(15,23,42,0.06)] border border-slate-200/90 dark:border-slate-700/80'
                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800/60 border border-transparent'
               }`}
             >
-              {isRemote ? (
+              {isReconnecting ? (
+                <span
+                  title={t('tabBar.tabReconnectingTooltip')}
+                  className="inline-flex items-center shrink-0"
+                >
+                  <Loader2 size={13} className="text-amber-500 animate-spin" />
+                </span>
+              ) : isDisconnected ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectTab(tab.id);
+                    onReconnectSession(tab.sessionId);
+                  }}
+                  title={t('tabBar.tabDisconnectedTooltip')}
+                  className="inline-flex items-center justify-center p-0.5 -ml-0.5 rounded text-amber-600 dark:text-amber-400 hover:bg-amber-100 dark:hover:bg-amber-950/60 cursor-pointer shrink-0"
+                >
+                  <WifiOff size={13} />
+                </button>
+              ) : isRemote ? (
                 <Server size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
               ) : (
                 <HardDrive size={13} className="text-slate-500 dark:text-slate-400 shrink-0" />
               )}
-              <span className="truncate flex-1">
+
+              <span className={`truncate flex-1 ${isDisconnected ? 'text-amber-700 dark:text-amber-300' : ''}`}>
                 {hostPrefix} · {folderTitle}
               </span>
+
               {tabs.length > 1 && (
                 <button
                   type="button"
@@ -130,7 +146,7 @@ export function TabBar({
         </button>
       </div>
 
-      {/* Right Workspace Actions */}
+      {/* Right Workspace Actions (Language, Shortcuts, Theme consolidated into Preferences) */}
       <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-slate-300/70 dark:border-slate-800">
         <button
           type="button"
@@ -171,39 +187,12 @@ export function TabBar({
 
         <button
           type="button"
-          onClick={() => onChangeLocale(nextLocaleMeta.code)}
-          title={`${t('tabBar.languageTooltip')} (${nextLocaleMeta.label})`}
-          className="inline-flex items-center gap-1 h-8 px-2 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Globe size={13.5} />
-          <span>{currentLocaleMeta.shortLabel}</span>
-        </button>
-
-        <button
-          type="button"
           onClick={onOpenSettings}
           title={t('tabBar.settingsTooltip')}
-          className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <SlidersHorizontal size={14.5} />
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenShortcuts}
-          title={t('tabBar.shortcutsTooltip')}
-          className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-        >
-          <Keyboard size={15} />
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          title={darkMode ? t('tabBar.themeToLight') : t('tabBar.themeToDark')}
-          className="h-8 w-8 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-        >
-          {darkMode ? <Sun size={15} /> : <Moon size={15} />}
+          <Settings size={14.5} />
+          <span>{t('tabBar.settingsTooltip')}</span>
         </button>
       </div>
     </div>

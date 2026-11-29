@@ -2,20 +2,67 @@ appId: com.portside.sftp
 productName: Portside SFTP
 copyright: Copyright © 2026 Portside SFTP
 
+compression: maximum
+removePackageScripts: true
+removePackageKeywords: true
+
+# Keep only Electron locales matching app i18n (en-US / zh-CN / zh-TW)
+electronLanguages:
+  - en-US
+  - zh-CN
+  - zh-TW
+
 directories:
   output: release
 
+# Pure-JS server dependencies (express, multer, archiver, mime-types, dotenv) are
+# bundled & tree-shaken into dist-electron/server.cjs. Only ssh2 and its runtime
+# JS/native addon dependencies need to be shipped inside app.asar/node_modules.
 files:
   - dist/**/*
   - dist-electron/**/*
   - package.json
-  - node_modules/**/*
+  - "!node_modules/**/*"
+  - node_modules/ssh2/**/*
+  - node_modules/cpu-features/**/*
+  - node_modules/asn1/**/*
+  - node_modules/bcrypt-pbkdf/**/*
+  - node_modules/safer-buffer/**/*
+  - node_modules/tweetnacl/**/*
+  # Strip sourcemaps, type declarations, docs, tests, and native C/C++ build artifacts
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/*.d.ts"
+  - "!node_modules/**/*.d.mts"
+  - "!node_modules/**/*.d.cts"
+  - "!node_modules/**/*.{md,MD,markdown}"
+  - "!node_modules/**/test/**"
+  - "!node_modules/**/tests/**"
+  - "!node_modules/**/__tests__/**"
+  - "!node_modules/**/docs/**"
+  - "!node_modules/**/example/**"
+  - "!node_modules/**/examples/**"
+  - "!node_modules/**/.github/**"
+  - "!node_modules/**/.eslintrc*"
+  - "!node_modules/**/.eslintignore"
+  - "!node_modules/**/binding.gyp"
+  - "!node_modules/**/buildcheck.*"
+  - "!node_modules/**/install.js"
+  - "!node_modules/**/deps/**"
+  - "!node_modules/**/src/**"
+  - "!node_modules/**/build/Makefile"
+  - "!node_modules/**/build/*.mk"
+  - "!node_modules/**/build/config.gypi"
+  - "!node_modules/**/build/binding.Makefile"
+  - "!node_modules/**/build/Release/obj.target/**"
+  - "!node_modules/**/build/Release/.deps/**"
+  - "!node_modules/ssh2/util/*.c"
+  - "!node_modules/ssh2/util/*.bat"
 
 asar: true
 
+# Only unpack compiled native binaries (.node) required by dlopen; JS stays inside app.asar
 asarUnpack:
-  - node_modules/ssh2/**/*
-  - node_modules/cpu-features/**/*
+  - "**/*.node"
 
 mac:
   category: public.app-category.developer-tools

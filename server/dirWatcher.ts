@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Response } from 'express';
-import { getSessionInfo, listDirectory, LOCAL_SESSION_ID } from './sessionManager.js';
+import { getSessionInfo, listDirectory, LOCAL_SESSION_ID } from './sessionManager.ts';
 
 function resolveLocalWatchPath(inputPath: string): string {
   const home = process.env.PORTSIDE_LOCAL_HOME?.trim() || os.homedir();
