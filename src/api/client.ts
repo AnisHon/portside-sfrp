@@ -9,6 +9,8 @@ import type {
   FileProperties,
   HostKeyChallenge,
   OpenMode,
+  OpenTerminalRequest,
+  OpenTerminalResponse,
   PreviewChunkResponse,
   PreviewResponse,
   SafetyGrantResponse,
@@ -20,6 +22,7 @@ import type {
   SearchResultEntry,
   SessionInfo,
   SystemInfo,
+  TerminalStatusResponse,
   TransferJob,
 } from '../shared/types';
 
@@ -405,6 +408,17 @@ export const api = {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
+  },
+
+  getTerminalStatus(): Promise<TerminalStatusResponse> {
+    return requestJson('/api/terminal/status');
+  },
+
+  openInTerminal(payload: OpenTerminalRequest): Promise<OpenTerminalResponse> {
+    return requestJson('/api/terminal/open', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };
 

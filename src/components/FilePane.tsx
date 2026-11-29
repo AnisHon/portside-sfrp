@@ -94,6 +94,7 @@ interface FilePaneProps {
   onDelete: (entries: FileEntry[]) => void;
   onNewFolder: () => void;
   onNewFile: () => void;
+  onOpenInTerminal: (targetPath: string) => void;
   onInternalDrop: (payload: InternalDragPayload, targetDir: string, copyMode: boolean) => void;
   onUploadFiles: (files: { file: File; relativePath: string }[], targetDir: string) => void;
   onDownloadEntries: (entries: FileEntry[]) => void;
@@ -145,6 +146,7 @@ export function FilePane({
   onDelete,
   onNewFolder,
   onNewFile,
+  onOpenInTerminal,
   onInternalDrop,
   onUploadFiles,
   onDownloadEntries,
@@ -795,6 +797,13 @@ export function FilePane({
           shortcut: formatShortcutDisplay(shortcuts.refresh),
           onClick: () => void loadDirectory(),
         },
+        {
+          id: 'open-in-terminal',
+          label: t('contextMenu.openHereInTerminal'),
+          shortcut: formatShortcutDisplay(shortcuts.openInTerminal),
+          dividerBefore: true,
+          onClick: () => onOpenInTerminal(tab.path),
+        },
       ];
     }
 
@@ -810,6 +819,14 @@ export function FilePane({
         shortcut: isDir ? '↵' : formatShortcutDisplay(shortcuts.quickLook),
         onClick: () => (isDir ? onNavigate(single.path) : onOpenPreview(single)),
       });
+      if (isDir) {
+        items.push({
+          id: 'open-in-terminal',
+          label: t('contextMenu.openInTerminal'),
+          shortcut: formatShortcutDisplay(shortcuts.openInTerminal),
+          onClick: () => onOpenInTerminal(single.path),
+        });
+      }
       if (!isDir) {
         items.push({
           id: 'open-with',
@@ -1001,6 +1018,7 @@ export function FilePane({
         }}
         onNewFolder={onNewFolder}
         onNewFile={onNewFile}
+        onOpenInTerminal={() => onOpenInTerminal(tab.path)}
         onUploadFilesClick={() => fileUploadRef.current?.click()}
         onUploadFolderClick={() => folderUploadRef.current?.click()}
       />

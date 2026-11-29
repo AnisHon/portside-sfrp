@@ -355,6 +355,61 @@ export function getSessionInfo(sessionId: string): SessionInfo | null {
   return sftpSessions.get(sessionId)?.info ?? null;
 }
 
+export interface SessionTerminalTarget {
+  type: 'local' | 'sftp';
+  sessionId: string;
+  label: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  identityFile?: string;
+  proxyJump?: string;
+  forwardAgent?: boolean;
+  sshConfigAlias?: string;
+  authMethod?: ConnectionPayload['authMethod'];
+  hasInlinePrivateKey?: boolean;
+}
+
+/**
+ * Returns ONLY non-secret SSH/local session metadata needed to spawn the system OpenSSH client.
+ * Passwords, key passphrases, and raw inline private key material are strictly excluded.
+ */
+export function getSessionTerminalTarget(sessionId: string): SessionTerminalTarget | null {
+  if (sessionId === LOCAL_SESSION_ID) {
+    const local = getLocalSessionInfo();
+    return {
+      type: 'local',
+      sessionId: LOCAL_SESSION_ID,
+      label: local.label,
+    };
+  }
+  const sess = sftpSessions.get(sessionId);
+  if (!sess) return null;
+
+  const p = sess.reconnectPayload;
+  const profileId = sess.info.profileId || p.id;
+  const sshConfigAlias =
+    profileId && profileId.startsWith('sshcfg:')
+      ? profileId.slice('sshcfg:'.length).trim() || undefined
+      : undefined;
+
+  // Never include password, passphrase, or inline privateKey content!
+  return {
+    type: 'sftp',
+    sessionId,
+    label: sess.info.label,
+    host: p.host || sess.info.host,
+    port: p.port || sess.info.port || 22,
+    username: p.username || sess.info.username,
+    identityFile: p.identityFile?.trim() ? expandTilde(p.identityFile.trim()) : undefined,
+    proxyJump: p.proxyJump?.trim() || undefined,
+    forwardAgent: Boolean(p.forwardAgent),
+    sshConfigAlias,
+    authMethod: p.authMethod,
+    hasInlinePrivateKey: Boolean(p.privateKey && p.privateKey.trim().length > 0),
+  };
+}
+
 export function disconnectSession(sessionId: string): boolean {
   const sess = sftpSessions.get(sessionId);
   if (!sess) return false;

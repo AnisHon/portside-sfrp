@@ -10,6 +10,10 @@ import type {
   OpenMode,
   RowDensity,
   ShortcutActionId,
+  TerminalLaunchStrategy,
+  TerminalPlatform,
+  TerminalPreferences,
+  TerminalProfile,
   ThemeMode,
 } from '../src/shared/types.ts';
 
@@ -34,8 +38,18 @@ const VALID_CONFLICT_POLICIES = new Set<DefaultConflictPolicy>(['ask', 'overwrit
 const VALID_SHORTCUT_IDS = new Set<ShortcutActionId>([
   'quickLook', 'rename', 'newFolder', 'copy', 'cut', 'selectAll', 'delete',
   'toggleHidden', 'focusPath', 'focusSearch', 'newTab', 'closeTab', 'toggleSplit',
-  'refresh', 'properties', 'goBack', 'goForward', 'goUp', 'openSettings',
+  'refresh', 'properties', 'goBack', 'goForward', 'goUp', 'openInTerminal', 'openSettings',
 ]);
+const VALID_TERMINAL_PLATFORMS = new Set<TerminalPlatform>(['linux', 'darwin', 'win32']);
+const VALID_TERMINAL_STRATEGIES = new Set<TerminalLaunchStrategy>([
+  'argv', 'macos-terminal-app', 'macos-iterm2',
+]);
+
+export const DEFAULT_TERMINAL_PREFERENCES: TerminalPreferences = {
+  preferredTerminalId: 'auto',
+  customProfiles: [],
+  customCommand: '',
+};
 
 export const DEFAULT_OPEN_PREFERENCES: FileOpenPreferences = {
   extensionMap: {
@@ -83,6 +97,11 @@ export const DEFAULT_OPEN_PREFERENCES: FileOpenPreferences = {
   defaultConflictPolicy: 'ask',
   springLoadedDelayMs: 800,
   shortcuts: {},
+  terminal: {
+    preferredTerminalId: 'auto',
+    customProfiles: [],
+    customCommand: '',
+  },
 };
 
 let cachedMasterKey: Buffer | null = null;
@@ -304,6 +323,101 @@ function sanitizeSpringDelay(val: unknown): number {
   return Math.min(3000, Math.max(250, Math.round(num)));
 }
 
+function sanitizeSafeTokenString(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return '';
+  return trimmed.slice(0, maxLen);
+}
+
+function sanitizeArgTemplateArray(raw: unknown, maxItems = 32): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (out.length >= maxItems) break;
+    if (typeof item !== 'string') continue;
+    if (/[\0\r\n]/.test(item)) continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    out.push(trimmed.slice(0, 512));
+  }
+  return out;
+}
+
+function sanitizeTerminalProfile(raw: unknown): TerminalProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = sanitizeSafeTokenString(obj.id, 64).replace(/[^a-zA-Z0-9._-]/g, '');
+  const name = sanitizeSafeTokenString(obj.name, 80);
+  const executable = sanitizeSafeTokenString(obj.executable, 512);
+  if (!id || !name || !executable) return null;
+
+  const rawPlatforms = Array.isArray(obj.platforms) ? obj.platforms : [];
+  const platforms = rawPlatforms.filter(
+    (p): p is TerminalPlatform =>
+      typeof p === 'string' && VALID_TERMINAL_PLATFORMS.has(p as TerminalPlatform)
+  );
+  const normalizedPlatforms: TerminalPlatform[] =
+    platforms.length > 0 ? Array.from(new Set(platforms)) : ['linux', 'darwin', 'win32'];
+
+  const strategy: TerminalLaunchStrategy =
+    typeof obj.strategy === 'string' &&
+    VALID_TERMINAL_STRATEGIES.has(obj.strategy as TerminalLaunchStrategy)
+      ? (obj.strategy as TerminalLaunchStrategy)
+      : 'argv';
+
+  const sshArgsTemplate = sanitizeArgTemplateArray(obj.sshArgsTemplate);
+  const localArgsTemplate = sanitizeArgTemplateArray(obj.localArgsTemplate);
+  const detectPaths = sanitizeArgTemplateArray(obj.detectPaths, 12);
+
+  return {
+    id,
+    name,
+    platforms: normalizedPlatforms,
+    executable,
+    ...(detectPaths.length > 0 ? { detectPaths } : {}),
+    strategy,
+    sshArgsTemplate: sshArgsTemplate.length > 0 ? sshArgsTemplate : ['{sshArgs...}'],
+    localArgsTemplate,
+    passCwdOnLocal: obj.passCwdOnLocal !== false,
+    builtin: false,
+  };
+}
+
+export function sanitizeTerminalPreferences(raw: unknown): TerminalPreferences {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      preferredTerminalId: 'auto',
+      customProfiles: [],
+      customCommand: '',
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const preferredRaw = sanitizeSafeTokenString(obj.preferredTerminalId, 64);
+  const preferredTerminalId = preferredRaw || 'auto';
+
+  const seenIds = new Set<string>();
+  const customProfiles: TerminalProfile[] = [];
+  if (Array.isArray(obj.customProfiles)) {
+    for (const item of obj.customProfiles) {
+      if (customProfiles.length >= 32) break;
+      const clean = sanitizeTerminalProfile(item);
+      if (clean && !seenIds.has(clean.id)) {
+        seenIds.add(clean.id);
+        customProfiles.push(clean);
+      }
+    }
+  }
+
+  const customCommand = sanitizeSafeTokenString(obj.customCommand, 1024);
+
+  return {
+    preferredTerminalId,
+    customProfiles,
+    customCommand,
+  };
+}
+
 export function getFileOpenPreferences(): FileOpenPreferences {
   ensureConfigDir();
   if (!fs.existsSync(PREFS_FILE)) {
@@ -311,6 +425,7 @@ export function getFileOpenPreferences(): FileOpenPreferences {
       ...DEFAULT_OPEN_PREFERENCES,
       extensionMap: { ...DEFAULT_OPEN_PREFERENCES.extensionMap },
       shortcuts: {},
+      terminal: { ...DEFAULT_TERMINAL_PREFERENCES, customProfiles: [] },
     };
   }
   try {
@@ -340,12 +455,14 @@ export function getFileOpenPreferences(): FileOpenPreferences {
       springLoadedDelayMs:
         raw.springLoadedDelayMs !== undefined ? sanitizeSpringDelay(raw.springLoadedDelayMs) : 800,
       shortcuts: sanitizeShortcuts(raw.shortcuts),
+      terminal: sanitizeTerminalPreferences(raw.terminal),
     };
   } catch {
     return {
       ...DEFAULT_OPEN_PREFERENCES,
       extensionMap: { ...DEFAULT_OPEN_PREFERENCES.extensionMap },
       shortcuts: {},
+      terminal: { ...DEFAULT_TERMINAL_PREFERENCES, customProfiles: [] },
     };
   }
 }
@@ -377,6 +494,7 @@ export function saveFileOpenPreferences(prefs: FileOpenPreferences): FileOpenPre
     springLoadedDelayMs:
       prefs.springLoadedDelayMs !== undefined ? sanitizeSpringDelay(prefs.springLoadedDelayMs) : 800,
     shortcuts: sanitizeShortcuts(prefs.shortcuts),
+    terminal: sanitizeTerminalPreferences(prefs.terminal),
   };
   fs.writeFileSync(PREFS_FILE, JSON.stringify(normalized, null, 2), { mode: 0o600 });
   return normalized;

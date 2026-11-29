@@ -92,6 +92,11 @@ const DEFAULT_PREFERENCES_FALLBACK: FileOpenPreferences = {
   defaultConflictPolicy: 'ask',
   springLoadedDelayMs: 800,
   shortcuts: {},
+  terminal: {
+    preferredTerminalId: 'auto',
+    customProfiles: [],
+    customCommand: '',
+  },
 };
 
 function normalizePath(p: string): string {
@@ -1142,6 +1147,34 @@ export default function App() {
     [preferences, handleDownload]
   );
 
+  const handleOpenInTerminal = useCallback(
+    async (sessionId: string, targetPath: string) => {
+      try {
+        const res = await api.openInTerminal({ sessionId, path: targetPath });
+        if (res.willPromptPassword) {
+          notify(
+            t('toast.terminalOpenedPasswordHint', {
+              terminal: res.terminalName,
+            })
+          );
+        } else {
+          notify(
+            t('toast.terminalOpened', {
+              terminal: res.terminalName,
+              path: res.targetPath,
+            })
+          );
+        }
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : t('toast.terminalOpenFailed'),
+          'error'
+        );
+      }
+    },
+    [notify, t]
+  );
+
   // Global Finder / Dolphin Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1210,6 +1243,18 @@ export default function App() {
       if (matchesShortcut(e, effectiveShortcuts.openSettings)) {
         e.preventDefault();
         setSettingsModal({ open: true, initialSection: 'general' });
+        return;
+      }
+
+      if (matchesShortcut(e, effectiveShortcuts.openInTerminal)) {
+        e.preventDefault();
+        const selectedDir =
+          selectedEntries.length === 1 &&
+          (selectedEntries[0].kind === 'directory' ||
+            (selectedEntries[0].kind === 'symlink' && selectedEntries[0].symlinkIsDir))
+            ? selectedEntries[0].path
+            : focusedTab.path;
+        void handleOpenInTerminal(focusedTab.sessionId, selectedDir);
         return;
       }
 
@@ -1404,6 +1449,7 @@ export default function App() {
     goHistory,
     navigatePane,
     openFileEntry,
+    handleOpenInTerminal,
     handleDeleteEntries,
     notify,
     t,
@@ -1629,6 +1675,9 @@ export default function App() {
                 parentPath: activePrimaryTab.path,
               })
             }
+            onOpenInTerminal={(targetPath) =>
+              void handleOpenInTerminal(activePrimaryTab.sessionId, targetPath)
+            }
             onInternalDrop={(payload: InternalDragPayload, targetDir: string, copyMode: boolean) =>
               void triggerCopyOrMove(
                 payload.sourceSessionId,
@@ -1721,6 +1770,9 @@ export default function App() {
                     sessionId: secondaryTab.sessionId,
                     parentPath: secondaryTab.path,
                   })
+                }
+                onOpenInTerminal={(targetPath) =>
+                  void handleOpenInTerminal(secondaryTab.sessionId, targetPath)
                 }
                 onInternalDrop={(payload: InternalDragPayload, targetDir: string, copyMode: boolean) =>
                   void triggerCopyOrMove(

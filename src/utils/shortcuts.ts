@@ -19,6 +19,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutActionId, string> = {
   goBack: 'Alt+ArrowLeft',
   goForward: 'Alt+ArrowRight',
   goUp: 'Alt+ArrowUp',
+  openInTerminal: 'Mod+Shift+T',
   openSettings: 'Mod+,',
 };
 
@@ -41,6 +42,7 @@ export const SHORTCUT_ACTION_ORDER: ShortcutActionId[] = [
   'goBack',
   'goForward',
   'goUp',
+  'openInTerminal',
   'openSettings',
 ];
 

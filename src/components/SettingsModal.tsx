@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  CheckCircle2,
+  Copy,
   FileCode2,
   FolderCog,
   Globe,
@@ -8,15 +10,20 @@ import {
   Monitor,
   Moon,
   Palette,
+  Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Settings,
+  ShieldCheck,
   Sun,
   Terminal,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type {
   DefaultConflictPolicy,
@@ -25,6 +32,9 @@ import type {
   OpenMode,
   RowDensity,
   ShortcutActionId,
+  TerminalPlatform,
+  TerminalProfile,
+  TerminalStatusResponse,
   ThemeMode,
 } from '../shared/types';
 import { getOpenModeOptions } from '../utils/format';
@@ -37,7 +47,13 @@ import {
 } from '../utils/shortcuts';
 import { CustomSelect } from './CustomSelect';
 
-export type SettingsSection = 'general' | 'behavior' | 'open-with' | 'shortcuts' | 'advanced';
+export type SettingsSection =
+  | 'general'
+  | 'behavior'
+  | 'terminal'
+  | 'open-with'
+  | 'shortcuts'
+  | 'advanced';
 
 interface SettingsModalProps {
   preferences: FileOpenPreferences;
@@ -48,6 +64,51 @@ interface SettingsModalProps {
   onSavePreferences: (prefs: FileOpenPreferences) => Promise<void>;
   onResetDefaults: () => Promise<void>;
   onOpenSafetyStatus: () => void;
+}
+
+const CUSTOM_COMMAND_PROFILE_ID = '__custom_command__';
+
+function splitArgTemplateInput(raw: string): string[] {
+  const tokens: string[] = [];
+  let cur = '';
+  let inSingle = false;
+  let inDouble = false;
+  let has = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      else cur += ch;
+      has = true;
+    } else if (inDouble) {
+      if (ch === '"') inDouble = false;
+      else cur += ch;
+      has = true;
+    } else if (ch === "'") {
+      inSingle = true;
+      has = true;
+    } else if (ch === '"') {
+      inDouble = true;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has) {
+        tokens.push(cur);
+        cur = '';
+        has = false;
+      }
+    } else {
+      cur += ch;
+      has = true;
+    }
+  }
+  if (has) tokens.push(cur);
+  return tokens;
+}
+
+function formatArgTemplateInput(tokens: string[]): string {
+  return tokens
+    .map((tok) => (/\s/.test(tok) ? `"${tok.replace(/"/g, '\\"')}"` : tok))
+    .join(' ');
 }
 
 const ACTION_LABEL_KEY: Record<ShortcutActionId, `settingsModal.action_${ShortcutActionId}`> = {
@@ -69,6 +130,7 @@ const ACTION_LABEL_KEY: Record<ShortcutActionId, `settingsModal.action_${Shortcu
   goBack: 'settingsModal.action_goBack',
   goForward: 'settingsModal.action_goForward',
   goUp: 'settingsModal.action_goUp',
+  openInTerminal: 'settingsModal.action_openInTerminal',
   openSettings: 'settingsModal.action_openSettings',
 };
 
@@ -111,10 +173,48 @@ export function SettingsModal({
     Partial<Record<ShortcutActionId, string>>
   >({ ...(preferences.shortcuts || {}) });
 
+  // External Terminal & Data-Driven Profiles state
+  const [preferredTerminalId, setPreferredTerminalId] = useState<string>(
+    preferences.terminal?.preferredTerminalId || 'auto'
+  );
+  const [customTerminalCommand, setCustomTerminalCommand] = useState<string>(
+    preferences.terminal?.customCommand || ''
+  );
+  const [customTerminalProfiles, setCustomTerminalProfiles] = useState<TerminalProfile[]>(
+    () => (preferences.terminal?.customProfiles || []).map((p) => ({ ...p }))
+  );
+  const [terminalStatus, setTerminalStatus] = useState<TerminalStatusResponse | null>(null);
+  const [detectingTerminals, setDetectingTerminals] = useState(false);
+  const [profileEditor, setProfileEditor] = useState<{
+    editingId: string | null;
+    name: string;
+    executable: string;
+    sshArgsText: string;
+    localArgsText: string;
+    strategy: TerminalProfile['strategy'];
+    passCwdOnLocal: boolean;
+  } | null>(null);
+
   const [newExt, setNewExt] = useState('');
   const [newMode, setNewMode] = useState<OpenMode>('code');
   const [recordingAction, setRecordingAction] = useState<ShortcutActionId | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const refreshTerminalStatus = useCallback(async () => {
+    setDetectingTerminals(true);
+    try {
+      const status = await api.getTerminalStatus();
+      setTerminalStatus(status);
+    } catch {
+      // Non-fatal
+    } finally {
+      setDetectingTerminals(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshTerminalStatus();
+  }, [refreshTerminalStatus]);
 
   const effectiveShortcuts = useMemo(
     () => getEffectiveShortcuts(shortcutOverrides),
@@ -238,6 +338,11 @@ export function SettingsModal({
         defaultConflictPolicy,
         springLoadedDelayMs,
         shortcuts: shortcutOverrides,
+        terminal: {
+          preferredTerminalId,
+          customProfiles: customTerminalProfiles,
+          customCommand: customTerminalCommand.trim(),
+        },
       });
       onClose();
     } finally {
@@ -245,12 +350,113 @@ export function SettingsModal({
     }
   };
 
+  const currentPlatform: TerminalPlatform = terminalStatus?.platform || 'linux';
+
+  const mergedTerminalEntries = useMemo(() => {
+    const detectedById = new Map(
+      (terminalStatus?.terminals || []).map((item) => [item.profile.id, item])
+    );
+    const customIds = new Set(customTerminalProfiles.map((p) => p.id));
+
+    const customItems = customTerminalProfiles
+      .filter((p) => p.platforms.includes(currentPlatform))
+      .map((profile) => {
+        const det = detectedById.get(profile.id);
+        return {
+          profile,
+          available: det?.available ?? false,
+          resolvedPath: det?.resolvedPath,
+          isSystemDefault: det?.isSystemDefault ?? false,
+        };
+      });
+
+    const builtinItems = (terminalStatus?.terminals || []).filter(
+      (item) => item.profile.builtin && !customIds.has(item.profile.id)
+    );
+
+    return [...customItems, ...builtinItems];
+  }, [terminalStatus, customTerminalProfiles, currentPlatform]);
+
+  const terminalSelectOptions = useMemo(() => {
+    const autoDefaultItem = mergedTerminalEntries.find((item) => item.isSystemDefault);
+    const opts: { value: string; label: string; description?: string }[] = [
+      {
+        value: 'auto',
+        label: t('settingsModal.terminalAutoOption'),
+        description: autoDefaultItem
+          ? t('settingsModal.terminalAutoDetectedHint', { name: autoDefaultItem.profile.name })
+          : t('settingsModal.terminalAutoNoneHint'),
+      },
+      {
+        value: CUSTOM_COMMAND_PROFILE_ID,
+        label: t('settingsModal.terminalCustomCmdOption'),
+        description: customTerminalCommand.trim() || t('settingsModal.terminalCustomCmdPlaceholder'),
+      },
+    ];
+
+    for (const item of mergedTerminalEntries) {
+      const statusText = item.available
+        ? item.resolvedPath || t('settingsModal.terminalBadgeDetected')
+        : t('settingsModal.terminalBadgeMissing');
+      opts.push({
+        value: item.profile.id,
+        label: `${item.profile.name}${item.available ? '' : ` (${t('settingsModal.terminalBadgeMissing')})`}`,
+        description: statusText,
+      });
+    }
+    return opts;
+  }, [mergedTerminalEntries, customTerminalCommand, t]);
+
+  const handleSaveProfileEditor = () => {
+    if (!profileEditor) return;
+    const cleanName = profileEditor.name.trim();
+    const cleanExec = profileEditor.executable.trim();
+    if (!cleanName || !cleanExec) return;
+    const sshTokens = splitArgTemplateInput(profileEditor.sshArgsText);
+    const localTokens = splitArgTemplateInput(profileEditor.localArgsText);
+
+    const nextProfile: TerminalProfile = {
+      id:
+        profileEditor.editingId ||
+        `custom-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'term'}-${Date.now().toString(36).slice(-4)}`,
+      name: cleanName,
+      platforms: [currentPlatform],
+      executable: cleanExec,
+      strategy: profileEditor.strategy,
+      sshArgsTemplate: sshTokens.length > 0 ? sshTokens : ['{sshArgs...}'],
+      localArgsTemplate: localTokens,
+      passCwdOnLocal: profileEditor.passCwdOnLocal,
+      builtin: false,
+      priority: 92,
+    };
+
+    setCustomTerminalProfiles((prev) => {
+      const idx = prev.findIndex((p) => p.id === nextProfile.id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = nextProfile;
+        return copy;
+      }
+      return [nextProfile, ...prev];
+    });
+    setPreferredTerminalId(nextProfile.id);
+    setProfileEditor(null);
+  };
+
+  const handleDeleteCustomProfile = (id: string) => {
+    setCustomTerminalProfiles((prev) => prev.filter((p) => p.id !== id));
+    if (preferredTerminalId === id) {
+      setPreferredTerminalId('auto');
+    }
+  };
+
   const navItems: { id: SettingsSection; label: string; icon: typeof Palette }[] = [
     { id: 'general', label: t('settingsModal.navGeneral'), icon: Palette },
     { id: 'behavior', label: t('settingsModal.navBehavior'), icon: FolderCog },
+    { id: 'terminal', label: t('settingsModal.navTerminal'), icon: Terminal },
     { id: 'open-with', label: t('settingsModal.navOpenWith'), icon: FileCode2 },
     { id: 'shortcuts', label: t('settingsModal.navShortcuts'), icon: Keyboard },
-    { id: 'advanced', label: t('settingsModal.navAdvanced'), icon: Terminal },
+    { id: 'advanced', label: t('settingsModal.navAdvanced'), icon: Wrench },
   ];
 
   const springDelayValue = String(springLoadedDelayMs);
@@ -537,6 +743,322 @@ export function SettingsModal({
                   >
                     {t('settingsModal.openSafetyStatusBtn')}
                   </button>
+                </div>
+              </>
+            )}
+
+            {section === 'terminal' && (
+              <>
+                <div className="pb-3 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {t('settingsModal.terminalHeading')}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t('settingsModal.terminalSubtitle')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={detectingTerminals}
+                    onClick={() => void refreshTerminalStatus()}
+                    className="h-7 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 text-[11.5px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw size={12} className={detectingTerminals ? 'animate-spin' : ''} />
+                    {t('settingsModal.terminalRedetectBtn')}
+                  </button>
+                </div>
+
+                {/* OpenSSH Status Banner */}
+                {terminalStatus && (
+                  <div
+                    className={`rounded-lg border px-3.5 py-2.5 flex items-center gap-2 text-xs ${
+                      terminalStatus.sshAvailable
+                        ? 'border-emerald-200/90 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-200'
+                        : 'border-amber-200/90 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/25 text-amber-800 dark:text-amber-200'
+                    }`}
+                  >
+                    {terminalStatus.sshAvailable ? (
+                      <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertTriangle size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    )}
+                    <span className="truncate font-mono text-[11.5px]">
+                      {terminalStatus.sshAvailable
+                        ? t('settingsModal.terminalSshReady', {
+                            path: terminalStatus.sshPath || 'ssh',
+                          })
+                        : t('settingsModal.terminalSshMissing')}
+                    </span>
+                  </div>
+                )}
+
+                {/* Preferred Terminal Selector */}
+                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                      {t('settingsModal.terminalPreferredTitle')}
+                    </div>
+                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t('settingsModal.terminalPreferredDesc')}
+                    </div>
+                  </div>
+                  <CustomSelect
+                    value={preferredTerminalId}
+                    className="w-60 shrink-0"
+                    menuMinWidth={290}
+                    options={terminalSelectOptions}
+                    onChange={setPreferredTerminalId}
+                  />
+                </div>
+
+                {/* Custom Launch Command */}
+                <div className="space-y-1.5 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                      {t('settingsModal.terminalCustomCmdTitle')}
+                    </div>
+                    {customTerminalCommand.trim() && preferredTerminalId !== CUSTOM_COMMAND_PROFILE_ID && (
+                      <button
+                        type="button"
+                        onClick={() => setPreferredTerminalId(CUSTOM_COMMAND_PROFILE_ID)}
+                        className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        {t('settingsModal.terminalCustomCmdOption')}
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                    {t('settingsModal.terminalCustomCmdDesc')}
+                  </p>
+                  <input
+                    value={customTerminalCommand}
+                    onChange={(e) => setCustomTerminalCommand(e.target.value)}
+                    placeholder={t('settingsModal.terminalCustomCmdPlaceholder')}
+                    className="w-full h-8 px-3 rounded-md bg-white dark:bg-[#141821] border border-slate-300/90 dark:border-slate-700/90 text-xs font-mono text-slate-900 dark:text-slate-100 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                  />
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                    {t('settingsModal.terminalProfilePlaceholders')}
+                  </div>
+                </div>
+
+                {/* Data-Driven Terminal Profiles Registry */}
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {t('settingsModal.terminalProfilesTitle', {
+                          count: mergedTerminalEntries.length,
+                        })}
+                      </div>
+                      <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {t('settingsModal.terminalProfilesDesc', { platform: currentPlatform })}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProfileEditor({
+                          editingId: null,
+                          name: '',
+                          executable: '',
+                          sshArgsText: '-e {sshArgs...}',
+                          localArgsText: '',
+                          strategy: 'argv',
+                          passCwdOnLocal: true,
+                        })
+                      }
+                      className="h-7 px-2.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus size={12.5} />
+                      {t('settingsModal.terminalAddProfileBtn')}
+                    </button>
+                  </div>
+
+                  {/* Inline Add / Edit Custom Terminal Profile Form */}
+                  {profileEditor && (
+                    <div className="rounded-lg border border-blue-300/80 dark:border-blue-800/80 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            {t('settingsModal.terminalProfileName')}
+                          </label>
+                          <input
+                            value={profileEditor.name}
+                            onChange={(e) =>
+                              setProfileEditor((prev) =>
+                                prev ? { ...prev, name: e.target.value } : null
+                              )
+                            }
+                            placeholder="e.g. Rio / Kitty Custom"
+                            className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#141821] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                            {t('settingsModal.terminalProfileExec')}
+                          </label>
+                          <input
+                            value={profileEditor.executable}
+                            onChange={(e) =>
+                              setProfileEditor((prev) =>
+                                prev ? { ...prev, executable: e.target.value } : null
+                              )
+                            }
+                            placeholder="e.g. kitty or /usr/bin/alacritty"
+                            className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#141821] border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          {t('settingsModal.terminalProfileSshArgs')}
+                        </label>
+                        <input
+                          value={profileEditor.sshArgsText}
+                          onChange={(e) =>
+                            setProfileEditor((prev) =>
+                              prev ? { ...prev, sshArgsText: e.target.value } : null
+                            )
+                          }
+                          placeholder="--title {title} -- {sshArgs...}"
+                          className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#141821] border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          {t('settingsModal.terminalProfileLocalArgs')}
+                        </label>
+                        <input
+                          value={profileEditor.localArgsText}
+                          onChange={(e) =>
+                            setProfileEditor((prev) =>
+                              prev ? { ...prev, localArgsText: e.target.value } : null
+                            )
+                          }
+                          placeholder="--working-directory {cwd}"
+                          className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#141821] border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setProfileEditor(null)}
+                          className="h-7 px-2.5 rounded-md text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!profileEditor.name.trim() || !profileEditor.executable.trim()}
+                          onClick={handleSaveProfileEditor}
+                          className="h-7 px-3 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-medium cursor-pointer"
+                        >
+                          {t('settingsModal.terminalProfileSaveBtn')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Profiles List */}
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-200/80 dark:divide-slate-800 max-h-[210px] overflow-y-auto">
+                    {mergedTerminalEntries.map(({ profile, available, resolvedPath, isSystemDefault }) => (
+                      <div
+                        key={profile.id}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/35"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                              {profile.name}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                                available
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {available
+                                ? t('settingsModal.terminalBadgeDetected')
+                                : t('settingsModal.terminalBadgeMissing')}
+                            </span>
+                            {isSystemDefault && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded font-medium bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
+                                {t('settingsModal.terminalBadgeDefault')}
+                              </span>
+                            )}
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                              {profile.builtin
+                                ? t('settingsModal.terminalBadgeBuiltin')
+                                : t('settingsModal.terminalBadgeCustom')}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {resolvedPath || profile.executable}{' '}
+                            {formatArgTemplateInput(profile.sshArgsTemplate)}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {profile.builtin ? (
+                            <button
+                              type="button"
+                              title={t('settingsModal.terminalProfileCloneBtn')}
+                              onClick={() =>
+                                setProfileEditor({
+                                  editingId: null,
+                                  name: `${profile.name} Custom`,
+                                  executable: resolvedPath || profile.executable,
+                                  sshArgsText: formatArgTemplateInput(profile.sshArgsTemplate),
+                                  localArgsText: formatArgTemplateInput(profile.localArgsTemplate),
+                                  strategy: profile.strategy,
+                                  passCwdOnLocal: profile.passCwdOnLocal !== false,
+                                })
+                              }
+                              className="p-1.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer"
+                            >
+                              <Copy size={13} />
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                title={t('settingsModal.terminalProfileEditBtn')}
+                                onClick={() =>
+                                  setProfileEditor({
+                                    editingId: profile.id,
+                                    name: profile.name,
+                                    executable: profile.executable,
+                                    sshArgsText: formatArgTemplateInput(profile.sshArgsTemplate),
+                                    localArgsText: formatArgTemplateInput(profile.localArgsTemplate),
+                                    strategy: profile.strategy,
+                                    passCwdOnLocal: profile.passCwdOnLocal !== false,
+                                  })
+                                }
+                                className="p-1.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer"
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                title={t('settingsModal.terminalProfileDeleteBtn')}
+                                onClick={() => handleDeleteCustomProfile(profile.id)}
+                                className="p-1.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-[#FAFBFD] dark:bg-[#141720] px-3.5 py-2.5 flex items-start gap-2 text-[11.5px] text-slate-600 dark:text-slate-400">
+                    <ShieldCheck size={14} className="text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                    <span>{t('settingsModal.terminalSecurityNote')}</span>
+                  </div>
                 </div>
               </>
             )}

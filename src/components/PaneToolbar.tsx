@@ -12,6 +12,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Terminal,
   Upload,
   X,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ interface PaneToolbarProps {
   onClearSearch: () => void;
   onNewFolder: () => void;
   onNewFile: () => void;
+  onOpenInTerminal: () => void;
   onUploadFilesClick: () => void;
   onUploadFolderClick: () => void;
 }
@@ -77,6 +79,7 @@ export function PaneToolbar({
   onClearSearch,
   onNewFolder,
   onNewFile,
+  onOpenInTerminal,
   onUploadFilesClick,
   onUploadFolderClick,
 }: PaneToolbarProps) {
@@ -301,6 +304,14 @@ export function PaneToolbar({
           className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 cursor-pointer"
         >
           <FilePlus2 size={14.5} />
+        </button>
+        <button
+          type="button"
+          onClick={onOpenInTerminal}
+          title={t('toolbar.openInTerminal')}
+          className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          <Terminal size={14} />
         </button>
 
         {/* Upload dropdown (Files or Directory) */}

@@ -164,7 +164,68 @@ export type ShortcutActionId =
   | 'goBack'
   | 'goForward'
   | 'goUp'
-  | 'openSettings';
+  | 'openSettings'
+  | 'openInTerminal';
+
+export type TerminalPlatform = 'linux' | 'darwin' | 'win32';
+
+export type TerminalLaunchStrategy =
+  | 'argv'
+  | 'macos-terminal-app'
+  | 'macos-iterm2';
+
+export interface TerminalProfile {
+  id: string;
+  name: string;
+  platforms: TerminalPlatform[];
+  executable: string;
+  detectPaths?: string[];
+  strategy: TerminalLaunchStrategy;
+  sshArgsTemplate: string[];
+  localArgsTemplate: string[];
+  passCwdOnLocal?: boolean;
+  builtin?: boolean;
+  priority?: number;
+}
+
+export interface TerminalPreferences {
+  preferredTerminalId: string;
+  customProfiles: TerminalProfile[];
+  customCommand?: string;
+}
+
+export interface DetectedTerminalInfo {
+  profile: TerminalProfile;
+  available: boolean;
+  resolvedPath?: string;
+  isSystemDefault?: boolean;
+}
+
+export interface TerminalStatusResponse {
+  platform: TerminalPlatform;
+  sshAvailable: boolean;
+  sshPath?: string;
+  systemDefaultId: string | null;
+  preferredTerminalId: string;
+  terminals: DetectedTerminalInfo[];
+}
+
+export interface OpenTerminalRequest {
+  sessionId: string;
+  path: string;
+  terminalId?: string;
+}
+
+export interface OpenTerminalResponse {
+  ok: boolean;
+  terminalId: string;
+  terminalName: string;
+  targetPath: string;
+  targetType: 'local' | 'sftp';
+  usedFallback?: boolean;
+  willPromptPassword?: boolean;
+  commandPreview: string;
+}
 
 export interface FileOpenPreferences {
   extensionMap: Record<string, OpenMode>;
@@ -178,6 +239,7 @@ export interface FileOpenPreferences {
   defaultConflictPolicy?: DefaultConflictPolicy;
   springLoadedDelayMs?: number;
   shortcuts?: Partial<Record<ShortcutActionId, string>>;
+  terminal?: TerminalPreferences;
 }
 
 export type PreviewPolicy = 'load' | 'confirm' | 'reject';
