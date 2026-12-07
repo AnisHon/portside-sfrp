@@ -332,13 +332,21 @@ function getLocalHome(): string {
   return os.homedir();
 }
 
+function safeOsUsername(): string {
+  try {
+    return os.userInfo().username || process.env.USER || 'user';
+  } catch {
+    return process.env.USER || process.env.LOGNAME || 'user';
+  }
+}
+
 export function getLocalSessionInfo(): SessionInfo {
   return {
     sessionId: LOCAL_SESSION_ID,
     type: 'local',
     label: '本机文件系统',
     host: os.hostname(),
-    username: os.userInfo().username,
+    username: safeOsUsername(),
     homeDir: getLocalHome(),
     platform: process.platform,
     connectedAt: 0,

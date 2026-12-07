@@ -105,7 +105,19 @@ import type {
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const UPLOAD_TMP_DIR = path.join(os.tmpdir(), 'portside-uploads');
-fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+try {
+  fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+} catch {
+  // Fallback if tmpdir creation is restricted at module load time
+}
+
+function safeOsUsername(): string {
+  try {
+    return os.userInfo().username || process.env.USER || 'user';
+  } catch {
+    return process.env.USER || process.env.LOGNAME || 'user';
+  }
+}
 
 const upload = multer({
   dest: UPLOAD_TMP_DIR,
@@ -184,6 +196,10 @@ async function bootstrap() {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
 
+  app.get(['/healthz', '/api/health'], (_req, res) => {
+    res.status(200).json({ ok: true });
+  });
+
   // System information & quick local locations
   app.get('/api/system', (_req, res) => {
     const home = getLocalSessionInfo().homeDir;
@@ -200,7 +216,7 @@ async function bootstrap() {
     const info: SystemInfo = {
       platform: process.platform,
       homedir: home,
-      username: os.userInfo().username,
+      username: safeOsUsername(),
       sshAgentAvailable: Boolean(process.env.SSH_AUTH_SOCK),
       sshConfigPath: getSshConfigPath(),
       knownHostsPath: getKnownHostsPath(),
@@ -1167,30 +1183,64 @@ async function bootstrap() {
 
   const httpServer = http.createServer(app);
 
-  // Mount Vite middleware in development, static dist in production
-  const isProd = process.env.NODE_ENV === 'production';
-  if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const hmrDisabled = process.env.DISABLE_HMR === 'true';
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: !hmrDisabled,
-        ws: { server: httpServer },
-      },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = process.env.PORTSIDE_DIST_DIR || path.resolve(process.cwd(), 'dist');
+  // Mount Vite middleware in development, static dist in production (with safe fallback if vite devDependencies are omitted)
+  const distDir = process.env.PORTSIDE_DIST_DIR || path.resolve(process.cwd(), 'dist');
+  const hasBuiltDist = fs.existsSync(path.join(distDir, 'index.html'));
+  const isRunningUnderTsx =
+    process.env.npm_lifecycle_event === 'dev' ||
+    process.execArgv.some((arg) => arg.includes('tsx'));
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    process.env.npm_lifecycle_event === 'start' ||
+    (!isRunningUnderTsx && hasBuiltDist);
+
+  let mountedStatic = false;
+  const mountStaticDist = () => {
+    if (mountedStatic) return;
+    mountedStatic = true;
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).json({ error: 'Frontend build (dist/index.html) not found' });
+      }
     });
+  };
+
+  if (!isProd) {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const hmrDisabled = process.env.DISABLE_HMR === 'true';
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: !hmrDisabled,
+          ws: { server: httpServer },
+        },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } catch (err) {
+      if (hasBuiltDist) {
+        console.warn('Vite unavailable; falling back to static dist assets:', getErrorMessage(err));
+        mountStaticDist();
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    mountStaticDist();
   }
 
-  httpServer.listen(PORT, HOST, () => {
-    console.log(`Portside SFTP server running on http://${HOST}:${PORT}`);
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once('error', reject);
+    httpServer.listen(PORT, HOST, () => {
+      httpServer.off('error', reject);
+      console.log(`Portside SFTP server running on http://${HOST}:${PORT}`);
+      resolve();
+    });
   });
 }
 

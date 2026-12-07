@@ -172,11 +172,10 @@ export function decryptSecret(ciphertext?: string): string | undefined {
 }
 
 function readRawConnections(): StoredConnection[] {
-  ensureConfigDir();
-  if (!fs.existsSync(CONNECTIONS_FILE)) {
-    return [];
-  }
   try {
+    if (!fs.existsSync(CONNECTIONS_FILE)) {
+      return [];
+    }
     const raw = fs.readFileSync(CONNECTIONS_FILE, 'utf8');
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -419,16 +418,15 @@ export function sanitizeTerminalPreferences(raw: unknown): TerminalPreferences {
 }
 
 export function getFileOpenPreferences(): FileOpenPreferences {
-  ensureConfigDir();
-  if (!fs.existsSync(PREFS_FILE)) {
-    return {
-      ...DEFAULT_OPEN_PREFERENCES,
-      extensionMap: { ...DEFAULT_OPEN_PREFERENCES.extensionMap },
-      shortcuts: {},
-      terminal: { ...DEFAULT_TERMINAL_PREFERENCES, customProfiles: [] },
-    };
-  }
   try {
+    if (!fs.existsSync(PREFS_FILE)) {
+      return {
+        ...DEFAULT_OPEN_PREFERENCES,
+        extensionMap: { ...DEFAULT_OPEN_PREFERENCES.extensionMap },
+        shortcuts: {},
+        terminal: { ...DEFAULT_TERMINAL_PREFERENCES, customProfiles: [] },
+      };
+    }
     const raw = JSON.parse(fs.readFileSync(PREFS_FILE, 'utf8')) as Partial<FileOpenPreferences>;
     const cleanMap: Record<string, OpenMode> = { ...DEFAULT_OPEN_PREFERENCES.extensionMap };
     if (raw.extensionMap && typeof raw.extensionMap === 'object') {

@@ -178,7 +178,12 @@ export function parseSshConfig(): ConnectionProfile[] {
     }
   }
 
-  const defaultUser = os.userInfo().username;
+  let defaultUser = process.env.USER || process.env.LOGNAME || 'user';
+  try {
+    defaultUser = os.userInfo().username || defaultUser;
+  } catch {
+    // Minimal container without /etc/passwd entry
+  }
   const profiles: ConnectionProfile[] = [];
 
   for (const alias of concreteAliases) {
