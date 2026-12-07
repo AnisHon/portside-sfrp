@@ -3,8 +3,9 @@ import {
   Binary,
   Check,
   Download,
-  Film,
   Loader2,
+  Maximize2,
+  Minimize2,
   Save,
   ShieldAlert,
   SlidersHorizontal,
@@ -14,6 +15,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import type {
+  BackgroundMediaState,
   FileEntry,
   FileOpenPreferences,
   OpenMode,
@@ -24,7 +26,9 @@ import { formatBytes, formatDateTime, getOpenModeOptions } from '../utils/format
 import { ArchiveViewer } from './ArchiveViewer';
 import { CodeViewer } from './CodeViewer';
 import { CustomSelect } from './CustomSelect';
+import { ImageViewer } from './ImageViewer';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { MediaPlayer, type MediaPlaybackSnapshot } from './MediaPlayer';
 
 interface PreviewModalProps {
   sessionId: string;
@@ -32,6 +36,8 @@ interface PreviewModalProps {
   initialMode: OpenMode;
   darkMode: boolean;
   preferences: FileOpenPreferences;
+  initialMediaState?: Partial<MediaPlaybackSnapshot> | null;
+  onMinimizeToBackground?: (state: BackgroundMediaState) => void;
   onClose: () => void;
   onSaved: () => void;
   onDownload: (entry: FileEntry) => void;
@@ -49,6 +55,8 @@ export function PreviewModal({
   initialMode,
   darkMode,
   preferences,
+  initialMediaState,
+  onMinimizeToBackground,
   onClose,
   onSaved,
   onDownload,
@@ -66,6 +74,8 @@ export function PreviewModal({
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const modalBoxRef = useRef<HTMLDivElement>(null);
 
   const loadingMoreRef = useRef(false);
   const previewSeqRef = useRef(0);
@@ -235,14 +245,66 @@ export function PreviewModal({
     );
   };
 
+  const toggleFullscreen = useCallback(() => {
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      try {
+        if (next && modalBoxRef.current?.requestFullscreen) {
+          void modalBoxRef.current.requestFullscreen().catch(() => {});
+        } else if (!next && document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+      } catch {
+        // Fallback cleanly to full-viewport CSS fullscreen
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen((cur) => (cur ? false : cur));
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'f' || e.key === 'F') {
+        if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          toggleFullscreen();
+        }
+      } else if (e.key === 'Escape' && isFullscreen) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isFullscreen, toggleFullscreen]);
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-5"
+      className={`fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center ${
+        isFullscreen ? 'p-0' : 'p-5'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[980px] h-[85vh] rounded-xl bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+      <div
+        ref={modalBoxRef}
+        className={`w-full bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-all ${
+          isFullscreen ? 'max-w-none h-screen rounded-none border-0' : 'max-w-[980px] h-[85vh] rounded-xl'
+        }`}
+      >
         {/* Header */}
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -341,6 +403,15 @@ export function PreviewModal({
             >
               <Download size={13} />
               {t('common.download')}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title={isFullscreen ? t('preview.exitFullscreen') : t('preview.fullscreen')}
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
 
             <button
@@ -480,36 +551,35 @@ export function PreviewModal({
               onNotify={onNotify}
             />
           ) : activeMode === 'image' || data.kind === 'image' ? (
-            <div className="h-full flex items-center justify-center p-6">
-              <img
+            data.streamUrl ? (
+              <ImageViewer
                 src={data.streamUrl}
                 alt={entry.name}
-                referrerPolicy="no-referrer"
-                className="max-w-full max-h-full object-contain rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                sessionId={sessionId}
+                filePath={entry.path}
+                fileSize={entry.size}
               />
-            </div>
+            ) : null
           ) : activeMode === 'media' || data.kind === 'audio' || data.kind === 'video' ? (
-            <div className="h-full flex flex-col">
-              <div className="px-4 py-1.5 bg-slate-100/90 dark:bg-[#141821] border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 text-[11.5px] text-slate-600 dark:text-slate-300 shrink-0">
-                <Film size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />
-                <span>{t('previewModal.streamingBadge')}</span>
-              </div>
-              {data.kind === 'audio' ? (
-                <div className="flex-1 flex items-center justify-center p-8">
-                  <audio controls preload="metadata" src={data.streamUrl} className="w-full max-w-lg" />
-                </div>
-              ) : (
-                <div className="flex-1 flex items-center justify-center p-4 bg-black min-h-0">
-                  <video
-                    controls
-                    preload="metadata"
-                    playsInline
-                    src={data.streamUrl}
-                    className="max-w-full max-h-full"
-                  />
-                </div>
-              )}
-            </div>
+            data.streamUrl ? (
+              <MediaPlayer
+                sessionId={sessionId}
+                entry={entry}
+                kind={data.kind === 'audio' ? 'audio' : 'video'}
+                streamUrl={data.streamUrl}
+                initialState={initialMediaState}
+                isModalFullscreen={isFullscreen}
+                onToggleModalFullscreen={toggleFullscreen}
+                onMinimizeToBackground={
+                  onMinimizeToBackground
+                    ? (state) => {
+                        onMinimizeToBackground(state);
+                        onClose();
+                      }
+                    : undefined
+                }
+              />
+            ) : null
           ) : activeMode === 'pdf' || data.kind === 'pdf' ? (
             <iframe
               src={data.streamUrl}

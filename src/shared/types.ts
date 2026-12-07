@@ -442,3 +442,53 @@ export interface SafetyStatusResponse {
   recentAudit: SafetyAuditEntry[];
 }
 
+export interface DirectorySuggestion {
+  name: string;
+  path: string;
+  isSymlink?: boolean;
+}
+
+export interface MediaMetadata {
+  kind: 'audio' | 'video' | 'image';
+  format?: string;
+  mimeType?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  duration?: number; // seconds
+  bitrate?: number; // kbps
+  sampleRate?: number; // Hz
+  channels?: number;
+  bitDepth?: number;
+  codec?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  year?: string;
+  genre?: string;
+  coverDataUrl?: string;
+  cameraMake?: string;
+  cameraModel?: string;
+  lens?: string;
+  iso?: number;
+  aperture?: string;
+  shutterSpeed?: string;
+  focalLength?: string;
+  dateTaken?: string;
+}
+
+export interface BackgroundMediaState {
+  sessionId: string;
+  entry: FileEntry;
+  kind: 'audio' | 'video';
+  streamUrl: string;
+  metadata?: MediaMetadata | null;
+  currentTime: number;
+  playing: boolean;
+  playbackRate: number;
+  volume: number;
+  muted: boolean;
+  loop: boolean;
+}
+
+

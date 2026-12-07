@@ -12,6 +12,7 @@ import {
   previewArchiveEntry,
 } from './server/archiveInspector.ts';
 import { watchDirectorySse } from './server/dirWatcher.ts';
+import { extractMediaMetadata } from './server/mediaMetadata.ts';
 import {
   getKnownHostsPath,
 } from './server/knownHosts.ts';
@@ -56,6 +57,7 @@ import {
   joinSessionPath,
   listActiveSessions,
   listDirectory,
+  listSubdirectories,
   PREVIEW_LIMITS,
   previewFile,
   previewFileChunk,
@@ -454,6 +456,32 @@ async function bootstrap() {
       const dirPath = String(req.query.path || '/');
       const result = await listDirectory(sessionId, dirPath);
       res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/fs/subdirs', async (req, res) => {
+    try {
+      const sessionId = String(req.query.sessionId || 'local');
+      const dirPath = String(req.query.path || '/');
+      const prefix = typeof req.query.prefix === 'string' ? req.query.prefix : '';
+      const rawLimit = Number(req.query.limit || 60);
+      const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, rawLimit), 120) : 60;
+      const result = await listSubdirectories(sessionId, dirPath, prefix, limit);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/fs/media-meta', async (req, res) => {
+    try {
+      const sessionId = String(req.query.sessionId || 'local');
+      const targetPath = String(req.query.path || '');
+      if (!targetPath) return res.status(400).json({ error: '缺少路径参数' });
+      const meta = await extractMediaMetadata(sessionId, targetPath);
+      res.json(meta);
     } catch (err) {
       res.status(400).json({ error: getErrorMessage(err) });
     }

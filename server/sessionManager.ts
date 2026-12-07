@@ -1112,7 +1112,16 @@ export async function listDirectory(sessionId: string, dirPath: string): Promise
   const target = resolvePathForSession(sessionId, dirPath);
 
   if (sessionId === LOCAL_SESSION_ID) {
-    const names = await fs.promises.readdir(target);
+    let names: string[];
+    try {
+      names = await fs.promises.readdir(target);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') throw new Error(`目录不存在：${target}`);
+      if (code === 'ENOTDIR') throw new Error(`目标路径不是目录：${target}`);
+      if (code === 'EACCES' || code === 'EPERM') throw new Error(`无权限访问目录：${target}`);
+      throw err;
+    }
     const entries: FileEntry[] = [];
     await Promise.all(
       names.map(async (name) => {
@@ -1157,7 +1166,39 @@ export async function listDirectory(sessionId: string, dirPath: string): Promise
   }
 
   const sftp = getSftp(sessionId);
-  const rawList = await sftpCall<ssh2.FileEntryWithStats[]>((cb) => sftp.readdir(target, cb));
+  let rawList: ssh2.FileEntryWithStats[];
+  try {
+    rawList = await sftpCall<ssh2.FileEntryWithStats[]>((cb) => sftp.readdir(target, cb));
+  } catch (err) {
+    const code = (err as { code?: number | string })?.code;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 2 || /no such file/i.test(msg)) {
+      throw new Error(`目录不存在：${target}`);
+    }
+    if (code === 3 || /permission denied/i.test(msg)) {
+      throw new Error(`无权限访问目录：${target}`);
+    }
+    if (/not a directory/i.test(msg)) {
+      throw new Error(`目标路径不是目录：${target}`);
+    }
+    // Some SFTP servers return generic failure (code 4) when path is a file instead of a directory
+    try {
+      const st = await sftpCall<ssh2.Stats>((cb) => sftp.stat(target, cb));
+      if (!st.isDirectory()) {
+        throw new Error(`目标路径不是目录：${target}`);
+      }
+    } catch (statErr) {
+      if (statErr instanceof Error && statErr.message.startsWith('目标路径不是目录')) {
+        throw statErr;
+      }
+      const statCode = (statErr as { code?: number | string })?.code;
+      const statMsg = statErr instanceof Error ? statErr.message : '';
+      if (statCode === 2 || /no such file/i.test(statMsg)) {
+        throw new Error(`目录不存在：${target}`);
+      }
+    }
+    throw err;
+  }
   const entries: FileEntry[] = [];
 
   for (const item of rawList) {
@@ -1200,6 +1241,64 @@ export async function listDirectory(sessionId: string, dirPath: string): Promise
   }
 
   return { path: target, entries };
+}
+
+export async function listSubdirectories(
+  sessionId: string,
+  dirPath: string,
+  prefix = '',
+  limit = 60
+): Promise<{ baseDir: string; directories: { name: string; path: string; isSymlink?: boolean }[] }> {
+  const target = resolvePathForSession(sessionId, dirPath);
+  const needle = prefix.trim().toLowerCase();
+  const showHidden = needle.startsWith('.');
+  const cap = Math.min(Math.max(1, limit), 120);
+  const dirs: { name: string; path: string; isSymlink?: boolean }[] = [];
+
+  if (sessionId === LOCAL_SESSION_ID) {
+    const dirents = await fs.promises.readdir(target, { withFileTypes: true });
+    for (const d of dirents) {
+      const name = d.name;
+      if (!showHidden && name.startsWith('.')) continue;
+      if (needle && !name.toLowerCase().startsWith(needle)) continue;
+      const full = path.join(target, name);
+      if (d.isDirectory()) {
+        dirs.push({ name, path: full });
+      } else if (d.isSymbolicLink()) {
+        try {
+          const st = await fs.promises.stat(full);
+          if (st.isDirectory()) dirs.push({ name, path: full, isSymlink: true });
+        } catch {
+          // Ignore broken symlink
+        }
+      }
+    }
+  } else {
+    const sftp = getSftp(sessionId);
+    const rawList = await sftpCall<ssh2.FileEntryWithStats[]>((cb) => sftp.readdir(target, cb));
+    for (const item of rawList) {
+      const name = item.filename;
+      if (name === '.' || name === '..') continue;
+      if (!showHidden && name.startsWith('.')) continue;
+      if (needle && !name.toLowerCase().startsWith(needle)) continue;
+      const full = path.posix.join(target, name);
+      const isDir = (item.attrs.mode & 0o170000) === 0o040000;
+      const isLink = (item.attrs.mode & 0o170000) === 0o120000;
+      if (isDir) {
+        dirs.push({ name, path: full });
+      } else if (isLink) {
+        try {
+          const st = await sftpCall<ssh2.Stats>((cb) => sftp.stat(full, cb));
+          if (st.isDirectory()) dirs.push({ name, path: full, isSymlink: true });
+        } catch {
+          // Ignore broken symlink
+        }
+      }
+    }
+  }
+
+  dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  return { baseDir: target, directories: dirs.slice(0, cap) };
 }
 
 export async function statPath(sessionId: string, targetPath: string): Promise<FileEntry | null> {

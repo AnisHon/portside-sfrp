@@ -12,7 +12,6 @@ import {
   Loader2,
   Lock,
   Search,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -21,11 +20,11 @@ import { useI18n } from '../i18n';
 import type {
   ArchiveEntry,
   ArchiveEntryPreviewResponse,
-  ArchiveInspectMethod,
   ArchiveListResponse,
 } from '../shared/types';
 import { formatBytes, formatDateTime } from '../utils/format';
 import { CodeViewer } from './CodeViewer';
+import { ImageViewer } from './ImageViewer';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface ArchiveViewerProps {
@@ -273,17 +272,6 @@ export function ArchiveViewer({
     }));
   }, [currentDir]);
 
-  const methodLabel = (method: ArchiveInspectMethod) => {
-    switch (method) {
-      case 'zip-range-index':
-        return t('archiveViewer.methodZipRange');
-      case 'remote-stdout-stream':
-        return t('archiveViewer.methodRemoteStdout');
-      default:
-        return t('archiveViewer.methodStreamParse');
-    }
-  };
-
   const triggerMemberDownload = (entry: ArchiveEntry) => {
     const url = api.getArchiveEntryStreamUrl(sessionId, archivePath, entry.path, true);
     const a = document.createElement('a');
@@ -333,13 +321,6 @@ export function ArchiveViewer({
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200/80 dark:border-blue-800/70 text-blue-700 dark:text-blue-300 font-mono text-[11px] font-medium uppercase shrink-0">
             <Archive size={11.5} />
             {listing.format}
-          </span>
-          <span className="inline-flex items-center gap-1 text-[11.5px] text-emerald-700 dark:text-emerald-400 truncate">
-            <Sparkles size={12} className="shrink-0" />
-            <span className="truncate">{methodLabel(listing.method)}</span>
-          </span>
-          <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
-            |
           </span>
           <span className="font-mono tabular-nums whitespace-nowrap">
             {t('archiveViewer.entriesCount', { count: listing.totalEntries })}
@@ -601,14 +582,12 @@ export function ArchiveViewer({
                       </div>
                     )}
                     {entryPreview.kind === 'image' && entryPreview.streamUrl ? (
-                      <div className="h-full flex items-center justify-center p-6">
-                        <img
-                          src={entryPreview.streamUrl}
-                          alt={entryPreview.name}
-                          referrerPolicy="no-referrer"
-                          className="max-w-full max-h-full object-contain rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
-                        />
-                      </div>
+                      <ImageViewer
+                        src={entryPreview.streamUrl}
+                        alt={entryPreview.name}
+                        fileSize={entryPreview.size}
+                        compact
+                      />
                     ) : entryPreview.kind === 'markdown' ? (
                       <div className="min-h-full bg-white dark:bg-[#141821]">
                         <MarkdownRenderer content={entryPreview.content ?? ''} darkMode={darkMode} />

@@ -4,10 +4,12 @@ import type {
   ConflictAction,
   ConnectionPayload,
   ConnectionProfile,
+  DirectorySuggestion,
   FileEntry,
   FileOpenPreferences,
   FileProperties,
   HostKeyChallenge,
+  MediaMetadata,
   OpenMode,
   OpenTerminalRequest,
   OpenTerminalResponse,
@@ -117,6 +119,23 @@ export const api = {
   listDirectory(sessionId: string, dirPath: string): Promise<{ path: string; entries: FileEntry[] }> {
     return requestJson(
       `/api/fs/list?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(dirPath)}`
+    );
+  },
+
+  listSubdirectories(
+    sessionId: string,
+    dirPath: string,
+    prefix = '',
+    limit = 60
+  ): Promise<{ baseDir: string; directories: DirectorySuggestion[] }> {
+    return requestJson(
+      `/api/fs/subdirs?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(dirPath)}&prefix=${encodeURIComponent(prefix)}&limit=${encodeURIComponent(String(limit))}`
+    );
+  },
+
+  getMediaMetadata(sessionId: string, targetPath: string): Promise<MediaMetadata> {
+    return requestJson(
+      `/api/fs/media-meta?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}`
     );
   },
 

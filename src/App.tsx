@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
+import { BackgroundMediaDock } from './components/BackgroundMediaDock';
 import { ConnectionModal } from './components/ConnectionModal';
 import { FilePane, type InternalDragPayload } from './components/FilePane';
 import { HostKeyModal } from './components/HostKeyModal';
+import type { MediaPlaybackSnapshot } from './components/MediaPlayer';
 import { PreviewModal } from './components/PreviewModal';
 import { PropertiesModal } from './components/PropertiesModal';
+import { QuickLookPanel } from './components/QuickLookPanel';
 import { SettingsModal, type SettingsSection } from './components/SettingsModal';
 import { NamePromptModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
@@ -13,6 +16,7 @@ import { TransferDrawer } from './components/TransferDrawer';
 import { SafetyStatusModal, WriteAuthModal } from './components/WriteAuthModal';
 import { useI18n } from './i18n';
 import type {
+  BackgroundMediaState,
   ConflictAction,
   ConnectionPayload,
   ConnectionProfile,
@@ -155,11 +159,15 @@ export default function App() {
   const [focusSearchSignal, setFocusSearchSignal] = useState(0);
   const [renameSignal, setRenameSignal] = useState(0);
 
-  // Visible entries ref per pane for keyboard navigation (Cmd+A, Space, Delete)
+  // Visible entries & anchor/focus selection refs per pane for keyboard navigation (Cmd+A, Shift+Arrow, Space)
   const primaryEntriesRef = useRef<FileEntry[]>([]);
   const secondaryEntriesRef = useRef<FileEntry[]>([]);
+  const primaryAnchorRef = useRef<string | null>(null);
+  const primaryFocusRef = useRef<string | null>(null);
+  const secondaryAnchorRef = useRef<string | null>(null);
+  const secondaryFocusRef = useRef<string | null>(null);
 
-  // Modals
+  // Modals & Lightweight Quick Look / Background Media
   const [connectionModal, setConnectionModal] = useState<{
     open: boolean;
     profile: ConnectionProfile | null;
@@ -175,7 +183,13 @@ export default function App() {
     sessionId: string;
     entry: FileEntry;
     mode: OpenMode;
+    initialMediaState?: Partial<MediaPlaybackSnapshot> | null;
   } | null>(null);
+  const [quickLookTarget, setQuickLookTarget] = useState<{
+    sessionId: string;
+    entry: FileEntry;
+  } | null>(null);
+  const [backgroundMedia, setBackgroundMedia] = useState<BackgroundMediaState | null>(null);
   const [preferences, setPreferences] = useState<FileOpenPreferences>(() => {
     let initialTheme: ThemeMode = 'system';
     try {
@@ -1133,7 +1147,12 @@ export default function App() {
   );
 
   const openFileEntry = useCallback(
-    (sessionId: string, entry: FileEntry, forcedMode?: OpenMode) => {
+    (
+      sessionId: string,
+      entry: FileEntry,
+      forcedMode?: OpenMode,
+      initialMediaState?: Partial<MediaPlaybackSnapshot> | null
+    ) => {
       const mode =
         forcedMode && forcedMode !== 'auto'
           ? forcedMode
@@ -1142,10 +1161,44 @@ export default function App() {
         void handleDownload(sessionId, [entry]);
         return;
       }
-      setPreviewTarget({ sessionId, entry, mode });
+      setQuickLookTarget(null);
+      setPreviewTarget({ sessionId, entry, mode, initialMediaState: initialMediaState ?? null });
     },
     [preferences, handleDownload]
   );
+
+  // Keep lightweight Quick Look synced with the focused item as user navigates with arrows/clicks
+  useEffect(() => {
+    if (!quickLookTarget) return;
+    if (focusedSelectedPaths.length === 0) return;
+    const paneEntries =
+      focusedPane === 'secondary' && splitEnabled
+        ? secondaryEntriesRef.current
+        : primaryEntriesRef.current;
+    const focusPath =
+      (focusedPane === 'secondary' && splitEnabled
+        ? secondaryFocusRef.current
+        : primaryFocusRef.current) || focusedSelectedPaths[focusedSelectedPaths.length - 1];
+    const nextEntry = paneEntries.find((item) => item.path === focusPath);
+    if (
+      nextEntry &&
+      (nextEntry.path !== quickLookTarget.entry.path ||
+        focusedTab.sessionId !== quickLookTarget.sessionId)
+    ) {
+      setQuickLookTarget({ sessionId: focusedTab.sessionId, entry: nextEntry });
+    }
+  }, [focusedSelectedPaths, focusedPane, splitEnabled, focusedTab.sessionId, quickLookTarget]);
+
+  // Listen for Electron native macOS trackpad swipe gestures & mouse Back/Forward buttons
+  useEffect(() => {
+    const unsub = window.portsideDesktop?.onSwipeGesture?.((dir) => {
+      if (dir === 'left') goHistory(focusedPane, -1);
+      else if (dir === 'right') goHistory(focusedPane, 1);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [focusedPane, goHistory]);
 
   const handleOpenInTerminal = useCallback(
     async (sessionId: string, targetPath: string) => {
@@ -1199,34 +1252,134 @@ export default function App() {
         return;
       }
 
-      const mod = e.metaKey || e.ctrlKey;
       const paneEntries =
         focusedPane === 'secondary' && splitEnabled
           ? secondaryEntriesRef.current
           : primaryEntriesRef.current;
+      const anchorRef =
+        focusedPane === 'secondary' && splitEnabled ? secondaryAnchorRef : primaryAnchorRef;
+      const focusRef =
+        focusedPane === 'secondary' && splitEnabled ? secondaryFocusRef : primaryFocusRef;
+      const setSel =
+        focusedPane === 'secondary' && splitEnabled ? setSelectedSecondary : setSelectedPrimary;
       const selectedEntries = paneEntries.filter((item) => focusedSelectedPaths.includes(item.path));
 
-      // ArrowUp / ArrowDown navigation (Finder / Dolphin keyboard selection)
-      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey && paneEntries.length > 0) {
+      // Escape dismisses lightweight Quick Look
+      if (e.key === 'Escape' && quickLookTarget) {
         e.preventDefault();
-        const setSel = focusedPane === 'secondary' && splitEnabled ? setSelectedSecondary : setSelectedPrimary;
-        const lastPath = focusedSelectedPaths[focusedSelectedPaths.length - 1];
-        const curIdx = lastPath ? paneEntries.findIndex((item) => item.path === lastPath) : -1;
-        const nextIdx =
-          e.key === 'ArrowDown'
-            ? curIdx < 0
-              ? 0
-              : Math.min(paneEntries.length - 1, curIdx + 1)
-            : curIdx < 0
-              ? paneEntries.length - 1
-              : Math.max(0, curIdx - 1);
-        const nextPath = paneEntries[nextIdx].path;
-        if (e.shiftKey && focusedSelectedPaths.length > 0) {
-          setSel(Array.from(new Set([...focusedSelectedPaths, nextPath])));
+        setQuickLookTarget(null);
+        return;
+      }
+
+      // macOS Finder convention: Cmd+ArrowUp goes to parent folder, Cmd+ArrowDown opens selected item
+      if (e.metaKey && !e.shiftKey && !e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        navigatePane(focusedPane, getParentPath(focusedTab.path));
+        return;
+      }
+      if (e.metaKey && !e.shiftKey && !e.altKey && e.key === 'ArrowDown' && selectedEntries.length === 1) {
+        e.preventDefault();
+        const targetEntry = selectedEntries[0];
+        if (targetEntry.kind === 'directory' || (targetEntry.kind === 'symlink' && targetEntry.symlinkIsDir)) {
+          navigatePane(focusedPane, targetEntry.path);
         } else {
-          setSel([nextPath]);
+          openFileEntry(focusedTab.sessionId, targetEntry);
         }
         return;
+      }
+
+      // ArrowUp / ArrowDown / ArrowLeft / ArrowRight navigation with stable Anchor + Focus Shift-selection
+      if (
+        (e.key === 'ArrowDown' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight') &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey
+      ) {
+        const isGrid = focusedTab.viewMode === 'grid';
+
+        // In List view (without Shift), ArrowLeft goes to parent directory & ArrowRight opens selected folder
+        if (!isGrid && !e.shiftKey && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const parent = getParentPath(focusedTab.path);
+          if (parent !== focusedTab.path) {
+            navigatePane(focusedPane, parent);
+          }
+          return;
+        }
+        if (!isGrid && !e.shiftKey && e.key === 'ArrowRight') {
+          if (
+            selectedEntries.length === 1 &&
+            (selectedEntries[0].kind === 'directory' ||
+              (selectedEntries[0].kind === 'symlink' && selectedEntries[0].symlinkIsDir))
+          ) {
+            e.preventDefault();
+            navigatePane(focusedPane, selectedEntries[0].path);
+            return;
+          }
+        }
+
+        if (paneEntries.length > 0) {
+          e.preventDefault();
+          const curFocusPath =
+            focusRef.current ||
+            focusedSelectedPaths[focusedSelectedPaths.length - 1] ||
+            null;
+          const curIdx = curFocusPath
+            ? paneEntries.findIndex((item) => item.path === curFocusPath)
+            : -1;
+
+          let step = 1;
+          if (isGrid && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            // Measure actual column count in grid view
+            const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-entry-path]'));
+            if (nodes.length >= 2) {
+              const firstTop = nodes[0].getBoundingClientRect().top;
+              let cols = 1;
+              for (let i = 1; i < nodes.length; i++) {
+                if (Math.abs(nodes[i].getBoundingClientRect().top - firstTop) < 8) cols++;
+                else break;
+              }
+              step = Math.max(1, cols);
+            }
+          }
+
+          let nextIdx = curIdx;
+          if (e.key === 'ArrowDown') {
+            nextIdx = curIdx < 0 ? 0 : Math.min(paneEntries.length - 1, curIdx + step);
+          } else if (e.key === 'ArrowUp') {
+            nextIdx = curIdx < 0 ? paneEntries.length - 1 : Math.max(0, curIdx - step);
+          } else if (e.key === 'ArrowRight') {
+            nextIdx = curIdx < 0 ? 0 : Math.min(paneEntries.length - 1, curIdx + 1);
+          } else if (e.key === 'ArrowLeft') {
+            nextIdx = curIdx < 0 ? paneEntries.length - 1 : Math.max(0, curIdx - 1);
+          }
+
+          const nextPath = paneEntries[nextIdx].path;
+          if (e.shiftKey) {
+            const anchorPath =
+              anchorRef.current ||
+              (curIdx >= 0 ? paneEntries[curIdx].path : nextPath);
+            anchorRef.current = anchorPath;
+            focusRef.current = nextPath;
+            const anchorIdx = paneEntries.findIndex((item) => item.path === anchorPath);
+            if (anchorIdx >= 0) {
+              const start = Math.min(anchorIdx, nextIdx);
+              const end = Math.max(anchorIdx, nextIdx);
+              setSel(paneEntries.slice(start, end + 1).map((item) => item.path));
+            } else {
+              anchorRef.current = nextPath;
+              setSel([nextPath]);
+            }
+          } else {
+            anchorRef.current = nextPath;
+            focusRef.current = nextPath;
+            setSel([nextPath]);
+          }
+          return;
+        }
       }
 
       if (e.key === 'Enter' && selectedEntries.length === 1) {
@@ -1292,14 +1445,21 @@ export default function App() {
         return;
       }
 
-      if (
-        matchesShortcut(e, effectiveShortcuts.quickLook) &&
-        selectedEntries.length === 1 &&
-        selectedEntries[0].kind === 'file'
-      ) {
-        e.preventDefault();
-        openFileEntry(focusedTab.sessionId, selectedEntries[0]);
-        return;
+      // Spacebar -> Lightweight non-blocking macOS-style Quick Look toggle (distinct from double-click Open)
+      if (matchesShortcut(e, effectiveShortcuts.quickLook)) {
+        if (quickLookTarget) {
+          e.preventDefault();
+          setQuickLookTarget(null);
+          return;
+        }
+        if (selectedEntries.length >= 1) {
+          e.preventDefault();
+          const focusPath = focusRef.current || selectedEntries[0].path;
+          const targetEntry =
+            selectedEntries.find((item) => item.path === focusPath) || selectedEntries[0];
+          setQuickLookTarget({ sessionId: focusedTab.sessionId, entry: targetEntry });
+          return;
+        }
       }
 
       if (matchesShortcut(e, effectiveShortcuts.selectAll)) {
@@ -1439,6 +1599,7 @@ export default function App() {
     connectionModal.open,
     hostKeyChallenge,
     previewTarget,
+    quickLookTarget,
     propertiesTarget,
     namePrompt,
     writeAuthDialog,
@@ -1528,7 +1689,14 @@ export default function App() {
         connectingId={connectingId}
         sandboxBusy={sandboxBusy}
         showSandboxServer={showSandboxServer}
-        onSelectLocalPath={(p) => navigatePane(focusedPane, p, 'local')}
+        onSelectLocalPath={(p) => {
+          void api
+            .listDirectory('local', p)
+            .then((res) => navigatePane(focusedPane, res.path || p, 'local'))
+            .catch((err) => {
+              notify(err instanceof Error ? err.message : t('filePane.dirNotFoundRejected', { path: p }), 'error');
+            });
+        }}
         onSelectActiveSession={(sess) => navigatePane(focusedPane, sess.homeDir, sess.sessionId)}
         onReconnectSession={(id) => void handleReconnectSession(id)}
         onDisconnectSession={(id) => void handleDisconnectSession(id)}
@@ -1634,6 +1802,18 @@ export default function App() {
             focusPathSignal={focusedPane === 'primary' ? focusPathSignal : 0}
             focusSearchSignal={focusedPane === 'primary' ? focusSearchSignal : 0}
             renameSignal={focusedPane === 'primary' ? renameSignal : 0}
+            typeAheadEnabled={
+              !connectionModal.open &&
+              !hostKeyChallenge &&
+              !previewTarget &&
+              !propertiesTarget &&
+              !namePrompt &&
+              !writeAuthDialog &&
+              !safetyStatusOpen &&
+              !settingsModal.open
+            }
+            selectionAnchorRef={primaryAnchorRef}
+            selectionFocusRef={primaryFocusRef}
             onFocusPane={() => setFocusedPane('primary')}
             onUpdateTab={updatePrimaryTab}
             onNavigate={(p) => navigatePane('primary', p)}
@@ -1730,6 +1910,18 @@ export default function App() {
                 focusPathSignal={focusedPane === 'secondary' ? focusPathSignal : 0}
                 focusSearchSignal={focusedPane === 'secondary' ? focusSearchSignal : 0}
                 renameSignal={focusedPane === 'secondary' ? renameSignal : 0}
+                typeAheadEnabled={
+                  !connectionModal.open &&
+                  !hostKeyChallenge &&
+                  !previewTarget &&
+                  !propertiesTarget &&
+                  !namePrompt &&
+                  !writeAuthDialog &&
+                  !safetyStatusOpen &&
+                  !settingsModal.open
+                }
+                selectionAnchorRef={secondaryAnchorRef}
+                selectionFocusRef={secondaryFocusRef}
                 onFocusPane={() => setFocusedPane('secondary')}
                 onUpdateTab={updateSecondaryTab}
                 onNavigate={(p) => navigatePane('secondary', p)}
@@ -1861,6 +2053,35 @@ export default function App() {
         />
       )}
 
+      {quickLookTarget && !previewTarget && (
+        <QuickLookPanel
+          sessionId={quickLookTarget.sessionId}
+          entry={quickLookTarget.entry}
+          onClose={() => setQuickLookTarget(null)}
+          onOpenFull={(entry) => openFileEntry(quickLookTarget.sessionId, entry)}
+          onMinimizeMediaToBackground={(state) => setBackgroundMedia(state)}
+        />
+      )}
+
+      {backgroundMedia && (
+        <BackgroundMediaDock
+          media={backgroundMedia}
+          onRestore={(snapshot) => {
+            setBackgroundMedia(null);
+            openFileEntry(snapshot.sessionId, snapshot.entry, 'media', {
+              currentTime: snapshot.currentTime,
+              playing: snapshot.playing,
+              playbackRate: snapshot.playbackRate,
+              volume: snapshot.volume,
+              muted: snapshot.muted,
+              loop: snapshot.loop,
+              metadata: snapshot.metadata,
+            });
+          }}
+          onClose={() => setBackgroundMedia(null)}
+        />
+      )}
+
       {previewTarget && (
         <PreviewModal
           sessionId={previewTarget.sessionId}
@@ -1868,6 +2089,8 @@ export default function App() {
           initialMode={previewTarget.mode}
           darkMode={darkMode}
           preferences={preferences}
+          initialMediaState={previewTarget.initialMediaState}
+          onMinimizeToBackground={(state) => setBackgroundMedia(state)}
           onClose={() => setPreviewTarget(null)}
           onSaved={() => {
             setRefreshTick((tick) => tick + 1);

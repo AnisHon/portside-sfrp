@@ -1,6 +1,8 @@
 import {
   AlertCircle,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   FolderOpen,
   Loader2,
@@ -77,6 +79,9 @@ interface FilePaneProps {
   focusPathSignal: number;
   focusSearchSignal: number;
   renameSignal: number;
+  typeAheadEnabled?: boolean;
+  selectionAnchorRef?: React.MutableRefObject<string | null>;
+  selectionFocusRef?: React.MutableRefObject<string | null>;
   onFocusPane: () => void;
   onUpdateTab: (patch: Partial<WorkspaceTab>) => void;
   onNavigate: (nextPath: string) => void;
@@ -129,6 +134,9 @@ export function FilePane({
   focusPathSignal,
   focusSearchSignal,
   renameSignal,
+  typeAheadEnabled = true,
+  selectionAnchorRef,
+  selectionFocusRef,
   onFocusPane,
   onUpdateTab,
   onNavigate,
@@ -169,6 +177,8 @@ export function FilePane({
   const [searchResults, setSearchResults] = useState<SearchResultEntry[] | null>(null);
   const [activeSearchId, setActiveSearchId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [navigating, setNavigating] = useState(false);
+  const [openingPath, setOpeningPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -178,19 +188,41 @@ export function FilePane({
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entry: FileEntry | null } | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
+  const [typeAheadHud, setTypeAheadHud] = useState<string>('');
+  const [swipeFeedback, setSwipeFeedback] = useState<'back' | 'forward' | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
-  const lastClickedIndexRef = useRef<number>(-1);
+  const localAnchorRef = useRef<string | null>(null);
+  const localFocusRef = useRef<string | null>(null);
+  const anchorRef = selectionAnchorRef ?? localAnchorRef;
+  const focusRef = selectionFocusRef ?? localFocusRef;
+
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const fileUploadRef = useRef<HTMLInputElement>(null);
   const folderUploadRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const requestSeqRef = useRef(0);
+  const navSeqRef = useRef(0);
+  const prefetchedDirRef = useRef<{ sessionId: string; path: string; entries: FileEntry[] } | null>(null);
   const initialRefreshTickRef = useRef(refreshTick);
   const activeSearchIdRef = useRef<string | null>(null);
   const searchEpochRef = useRef(0);
   const searchUnsubRef = useRef<(() => void) | null>(null);
   const springTimerRef = useRef<number | null>(null);
   const springPathRef = useRef<string | null>(null);
+  const suppressNextContextMenuRef = useRef(false);
+  const suppressNextCanvasClickRef = useRef(false);
+  const typeAheadBufferRef = useRef('');
+  const typeAheadTimerRef = useRef<number | null>(null);
+  const swipeFeedbackTimerRef = useRef<number | null>(null);
+  const visibleEntriesRef = useRef<FileEntry[]>([]);
+  const selectedPathsRef = useRef<string[]>(selectedPaths);
+  selectedPathsRef.current = selectedPaths;
 
   const clearSpringTimer = useCallback(() => {
     if (springTimerRef.current !== null) {
@@ -203,9 +235,9 @@ export function FilePane({
 
   useEffect(() => {
     return () => {
-      if (springTimerRef.current !== null) {
-        window.clearTimeout(springTimerRef.current);
-      }
+      if (springTimerRef.current !== null) window.clearTimeout(springTimerRef.current);
+      if (typeAheadTimerRef.current !== null) window.clearTimeout(typeAheadTimerRef.current);
+      if (swipeFeedbackTimerRef.current !== null) window.clearTimeout(swipeFeedbackTimerRef.current);
     };
   }, []);
 
@@ -278,15 +310,82 @@ export function FilePane({
     }
   };
 
+  /**
+   * Preflight-verified navigation:
+   * - Immediately renders snappy loading feedback (toolbar bar + inline row spinner).
+   * - Calls listDirectory ONCE before committing tab.path.
+   * - If target directory does not exist / is not a directory / is inaccessible, REJECTS
+   *   navigation immediately, stays in the current folder untouched, and notifies the user!
+   */
+  const requestNavigate = useCallback(
+    async (targetPath: string, options?: { fromEntryPath?: string }) => {
+      const trimmed = targetPath.trim();
+      if (!trimmed) return;
+      const mySeq = ++navSeqRef.current;
+      setNavigating(true);
+      if (options?.fromEntryPath) {
+        setOpeningPath(options.fromEntryPath);
+      }
+      try {
+        const res = await api.listDirectory(tab.sessionId, trimmed);
+        if (mySeq !== navSeqRef.current) return;
+        const resolvedPath = res.path || trimmed;
+        detachAndCancelActiveSearch();
+        onUpdateTab({ searchQuery: '' });
+        if (resolvedPath === tab.path) {
+          setEntries(res.entries);
+          setError(null);
+          return;
+        }
+        prefetchedDirRef.current = {
+          sessionId: tab.sessionId,
+          path: resolvedPath,
+          entries: res.entries,
+        };
+        setEntries(res.entries);
+        setError(null);
+        onNavigate(resolvedPath);
+      } catch (err) {
+        if (mySeq !== navSeqRef.current) return;
+        onNotify(
+          err instanceof Error ? err.message : t('filePane.dirNotFoundRejected', { path: trimmed }),
+          'error'
+        );
+      } finally {
+        if (mySeq === navSeqRef.current) {
+          setNavigating(false);
+          setOpeningPath(null);
+        }
+      }
+    },
+    [tab.sessionId, tab.path, detachAndCancelActiveSearch, onUpdateTab, onNavigate, onNotify, t]
+  );
+
   // Full navigation load when switching tab, session, or directory path:
   // immediately cancel any in-flight search so stale results can never hijack the new folder!
   useEffect(() => {
     detachAndCancelActiveSearch();
-    void loadDirectory({ silent: false });
+    anchorRef.current = null;
+    focusRef.current = null;
+    setOpeningPath(null);
+    setNavigating(false);
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
       setScrollTop(0);
     }
+
+    // Hydrate instantly from preflighted cache without firing a redundant request
+    const cached = prefetchedDirRef.current;
+    if (cached && cached.sessionId === tab.sessionId && cached.path === tab.path) {
+      prefetchedDirRef.current = null;
+      requestSeqRef.current += 1;
+      setEntries(cached.entries);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
+    void loadDirectory({ silent: false });
   }, [tab.id, tab.sessionId, tab.path]);
 
   // Silent in-place refresh when mutations/transfers complete (preserves scroll & avoids flicker)
@@ -352,8 +451,170 @@ export function FilePane({
   }, [entries, searchResults, tab.showHidden, tab.searchQuery, tab.sortField, tab.sortDirection, t]);
 
   useEffect(() => {
+    visibleEntriesRef.current = visibleEntries;
     onEntriesChange?.(visibleEntries);
   }, [visibleEntries, onEntriesChange]);
+
+  const scrollEntryIntoView = useCallback(
+    (targetPath: string) => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      if (tab.viewMode === 'list') {
+        const idx = visibleEntriesRef.current.findIndex((e) => e.path === targetPath);
+        if (idx < 0) return;
+        const itemTop = idx * rowHeight;
+        const itemBottom = itemTop + rowHeight;
+        if (itemTop < container.scrollTop) {
+          container.scrollTop = itemTop;
+        } else if (itemBottom > container.scrollTop + container.clientHeight) {
+          container.scrollTop = itemBottom - container.clientHeight;
+        }
+      } else {
+        const nodes = container.querySelectorAll<HTMLElement>('[data-entry-path]');
+        for (const node of nodes) {
+          if (node.dataset.entryPath === targetPath) {
+            node.scrollIntoView({ block: 'nearest' });
+            break;
+          }
+        }
+      }
+    },
+    [tab.viewMode, rowHeight]
+  );
+
+  // Scroll newly focused item into view when keyboard selection changes
+  useEffect(() => {
+    if (!isFocused || selectedPaths.length === 0) return;
+    const focusPath = focusRef.current || selectedPaths[selectedPaths.length - 1];
+    if (focusPath) {
+      scrollEntryIntoView(focusPath);
+    }
+  }, [selectedPaths, isFocused, scrollEntryIntoView, focusRef]);
+
+  // OS-standard type-ahead selection in folders
+  useEffect(() => {
+    if (!isFocused || !typeAheadEnabled || renamingPath) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key.length !== 1 || e.key === ' ') return;
+      const list = visibleEntriesRef.current;
+      if (list.length === 0) return;
+
+      const ch = e.key.toLowerCase();
+      const prevBuf = typeAheadBufferRef.current;
+      const isRepeatedSameChar = prevBuf.length === 1 && prevBuf === ch;
+      const nextBuf = isRepeatedSameChar ? ch : prevBuf + ch;
+      typeAheadBufferRef.current = nextBuf;
+      setTypeAheadHud(nextBuf);
+
+      if (typeAheadTimerRef.current !== null) {
+        window.clearTimeout(typeAheadTimerRef.current);
+      }
+      typeAheadTimerRef.current = window.setTimeout(() => {
+        typeAheadBufferRef.current = '';
+        setTypeAheadHud('');
+        typeAheadTimerRef.current = null;
+      }, 900);
+
+      const currentFocusPath = focusRef.current || selectedPathsRef.current[0] || null;
+      const currentIdx = currentFocusPath
+        ? list.findIndex((item) => item.path === currentFocusPath)
+        : -1;
+
+      let matched: FileEntry | undefined;
+      if (isRepeatedSameChar) {
+        const prefixMatches = list.filter((item) => item.name.toLowerCase().startsWith(ch));
+        if (prefixMatches.length > 0) {
+          const curMatchIdx = prefixMatches.findIndex((item) => item.path === currentFocusPath);
+          matched = prefixMatches[(curMatchIdx + 1) % prefixMatches.length];
+        }
+      } else {
+        // Prefix search starting from current position wrapping around, then substring fallback
+        const startOffset = currentIdx >= 0 ? currentIdx : 0;
+        for (let offset = 0; offset < list.length; offset++) {
+          const item = list[(startOffset + offset) % list.length];
+          if (item.name.toLowerCase().startsWith(nextBuf)) {
+            matched = item;
+            break;
+          }
+        }
+        if (!matched) {
+          matched = list.find((item) => item.name.toLowerCase().includes(nextBuf));
+        }
+      }
+
+      if (matched) {
+        e.preventDefault();
+        anchorRef.current = matched.path;
+        focusRef.current = matched.path;
+        onSelectPaths([matched.path]);
+        scrollEntryIntoView(matched.path);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFocused, typeAheadEnabled, renamingPath, onSelectPaths, scrollEntryIntoView, anchorRef, focusRef]);
+
+  // macOS two-finger trackpad horizontal swipe -> Back / Forward navigation
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    let accumX = 0;
+    let resetTimer: number | null = null;
+    let cooldownUntil = 0;
+
+    const triggerSwipe = (dir: 'back' | 'forward') => {
+      if (dir === 'back' && tab.historyIndex > 0) {
+        detachAndCancelActiveSearch();
+        onGoBack();
+      } else if (dir === 'forward' && tab.historyIndex < tab.history.length - 1) {
+        detachAndCancelActiveSearch();
+        onGoForward();
+      } else {
+        return;
+      }
+      setSwipeFeedback(dir);
+      if (swipeFeedbackTimerRef.current) window.clearTimeout(swipeFeedbackTimerRef.current);
+      swipeFeedbackTimerRef.current = window.setTimeout(() => setSwipeFeedback(null), 420);
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.35 || Math.abs(e.deltaX) < 8) return;
+      const now = Date.now();
+      if (now < cooldownUntil) return;
+
+      accumX += e.deltaX;
+      if (resetTimer !== null) window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => {
+        accumX = 0;
+      }, 220);
+
+      if (accumX <= -110) {
+        accumX = 0;
+        cooldownUntil = now + 520;
+        triggerSwipe('back');
+      } else if (accumX >= 110) {
+        accumX = 0;
+        cooldownUntil = now + 520;
+        triggerSwipe('forward');
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: true });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      if (resetTimer !== null) window.clearTimeout(resetTimer);
+    };
+  }, [tab.historyIndex, tab.history.length, detachAndCancelActiveSearch, onGoBack, onGoForward]);
 
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
   const cutSet = useMemo(() => new Set(cutPaths), [cutPaths]);
@@ -500,20 +761,27 @@ export function FilePane({
   const handleItemClick = (entry: FileEntry, idx: number, e: React.MouseEvent) => {
     e.stopPropagation();
     onFocusPane();
-    if (e.shiftKey && lastClickedIndexRef.current >= 0) {
-      const start = Math.min(lastClickedIndexRef.current, idx);
-      const end = Math.max(lastClickedIndexRef.current, idx);
-      const rangePaths = visibleEntries.slice(start, end + 1).map((item) => item.path);
-      if (e.metaKey || e.ctrlKey) {
-        const merged = Array.from(new Set([...selectedPaths, ...rangePaths]));
-        onSelectPaths(merged);
-      } else {
-        onSelectPaths(rangePaths);
+    if (e.shiftKey) {
+      const anchorPath = anchorRef.current ?? selectedPaths[0] ?? null;
+      const anchorIdx = anchorPath
+        ? visibleEntries.findIndex((item) => item.path === anchorPath)
+        : -1;
+      if (anchorIdx >= 0) {
+        const start = Math.min(anchorIdx, idx);
+        const end = Math.max(anchorIdx, idx);
+        const rangePaths = visibleEntries.slice(start, end + 1).map((item) => item.path);
+        focusRef.current = entry.path;
+        if (e.metaKey || e.ctrlKey) {
+          onSelectPaths(Array.from(new Set([...selectedPaths, ...rangePaths])));
+        } else {
+          onSelectPaths(rangePaths);
+        }
+        return;
       }
-      return;
     }
 
-    lastClickedIndexRef.current = idx;
+    anchorRef.current = entry.path;
+    focusRef.current = entry.path;
     if (e.metaKey || e.ctrlKey) {
       if (selectedSet.has(entry.path)) {
         onSelectPaths(selectedPaths.filter((p) => p !== entry.path));
@@ -527,12 +795,147 @@ export function FilePane({
 
   const handleItemDoubleClick = (entry: FileEntry) => {
     if (entry.kind === 'directory' || (entry.kind === 'symlink' && entry.symlinkIsDir)) {
-      detachAndCancelActiveSearch();
-      onUpdateTab({ searchQuery: '' });
-      onNavigate(entry.path);
+      void requestNavigate(entry.path, { fromEntryPath: entry.path });
     } else {
       onOpenPreview(entry);
     }
+  };
+
+  /**
+   * Standard OS rubber-band / marquee drag selection:
+   * - Left-click drag on empty canvas area
+   * - Right-click drag (> 6px) anywhere on canvas or rows (suppresses contextmenu on release)
+   */
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (renamingPath) return;
+    const isLeft = e.button === 0;
+    const isRight = e.button === 2;
+    if (!isLeft && !isRight) return;
+
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('button, input, textarea, select')) return;
+
+    // For left-click, only initiate marquee on empty canvas background so item HTML5 drag stays intact
+    if (isLeft && targetEl?.closest('[data-entry-path]')) {
+      return;
+    }
+
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    onFocusPane();
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const containerRect = container.getBoundingClientRect();
+    const startContentX = startClientX - containerRect.left + container.scrollLeft;
+    const startContentY = startClientY - containerRect.top + container.scrollTop;
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    const baseSelection = additive ? [...selectedPathsRef.current] : [];
+
+    let isDraggingMarquee = false;
+    let lastClientX = startClientX;
+    let lastClientY = startClientY;
+    let autoScrollRaf: number | null = null;
+
+    const computeSelection = (curClientX: number, curClientY: number) => {
+      const rect = container.getBoundingClientRect();
+      const curContentX = Math.max(0, Math.min(container.scrollWidth, curClientX - rect.left + container.scrollLeft));
+      const curContentY = Math.max(0, Math.min(container.scrollHeight, curClientY - rect.top + container.scrollTop));
+
+      const left = Math.min(startContentX, curContentX);
+      const top = Math.min(startContentY, curContentY);
+      const width = Math.abs(curContentX - startContentX);
+      const height = Math.abs(curContentY - startContentY);
+      const right = left + width;
+      const bottom = top + height;
+
+      setMarqueeRect({ left, top, width, height });
+
+      const list = visibleEntriesRef.current;
+      const hitPaths: string[] = [];
+
+      if (tab.viewMode === 'list') {
+        const firstRow = Math.max(0, Math.floor(top / rowHeight));
+        const lastRow = Math.min(list.length - 1, Math.floor(bottom / rowHeight));
+        for (let r = firstRow; r <= lastRow; r++) {
+          hitPaths.push(list[r].path);
+        }
+      } else {
+        const nodes = container.querySelectorAll<HTMLElement>('[data-entry-path]');
+        for (const node of nodes) {
+          const itemRect = node.getBoundingClientRect();
+          const iLeft = itemRect.left - rect.left + container.scrollLeft;
+          const iTop = itemRect.top - rect.top + container.scrollTop;
+          const iRight = iLeft + itemRect.width;
+          const iBottom = iTop + itemRect.height;
+          if (iLeft < right && iRight > left && iTop < bottom && iBottom > top) {
+            const p = node.dataset.entryPath;
+            if (p) hitPaths.push(p);
+          }
+        }
+      }
+
+      const nextSelection = additive
+        ? Array.from(new Set([...baseSelection, ...hitPaths]))
+        : hitPaths;
+      if (hitPaths.length > 0) {
+        anchorRef.current = hitPaths[0];
+        focusRef.current = hitPaths[hitPaths.length - 1];
+      }
+      onSelectPaths(nextSelection);
+    };
+
+    const tickAutoScroll = () => {
+      if (!isDraggingMarquee) return;
+      const rect = container.getBoundingClientRect();
+      const edge = 36;
+      let delta = 0;
+      if (lastClientY < rect.top + edge) {
+        delta = -Math.max(4, Math.round((rect.top + edge - lastClientY) * 0.45));
+      } else if (lastClientY > rect.bottom - edge) {
+        delta = Math.max(4, Math.round((lastClientY - (rect.bottom - edge)) * 0.45));
+      }
+      if (delta !== 0) {
+        container.scrollTop += delta;
+        computeSelection(lastClientX, lastClientY);
+      }
+      autoScrollRaf = window.requestAnimationFrame(tickAutoScroll);
+    };
+
+    const onMouseMove = (ev: MouseEvent) => {
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      const dist = Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY);
+      if (!isDraggingMarquee && dist >= 6) {
+        isDraggingMarquee = true;
+        if (isRight) suppressNextContextMenuRef.current = true;
+        if (isLeft) suppressNextCanvasClickRef.current = true;
+        setContextMenu(null);
+        autoScrollRaf = window.requestAnimationFrame(tickAutoScroll);
+      }
+      if (isDraggingMarquee) {
+        computeSelection(ev.clientX, ev.clientY);
+      }
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      if (autoScrollRaf !== null) {
+        window.cancelAnimationFrame(autoScrollRaf);
+        autoScrollRaf = null;
+      }
+      if (isDraggingMarquee) {
+        setMarqueeRect(null);
+        window.setTimeout(() => {
+          suppressNextContextMenuRef.current = false;
+          suppressNextCanvasClickRef.current = false;
+        }, 120);
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
   };
 
   const canDropOntoFolder = useCallback(
@@ -561,19 +964,10 @@ export function FilePane({
         setSpringTargetPath(null);
         setDragOverFolderPath(null);
         setDragOverCanvas(false);
-        detachAndCancelActiveSearch();
-        onUpdateTab({ searchQuery: '' });
-        onNavigate(folderPath);
+        void requestNavigate(folderPath);
       }, springLoadedDelayMs);
     },
-    [
-      springLoadedDelayMs,
-      canDropOntoFolder,
-      clearSpringTimer,
-      detachAndCancelActiveSearch,
-      onUpdateTab,
-      onNavigate,
-    ]
+    [springLoadedDelayMs, canDropOntoFolder, clearSpringTimer, requestNavigate]
   );
 
   const handleRowDragStart = (entry: FileEntry, e: React.DragEvent) => {
@@ -748,8 +1142,14 @@ export function FilePane({
   const handleContextMenu = (e: React.MouseEvent, entry: FileEntry | null) => {
     e.preventDefault();
     e.stopPropagation();
+    if (suppressNextContextMenuRef.current) {
+      suppressNextContextMenuRef.current = false;
+      return;
+    }
     onFocusPane();
     if (entry && !selectedSet.has(entry.path)) {
+      anchorRef.current = entry.path;
+      focusRef.current = entry.path;
       onSelectPaths([entry.path]);
     }
     setContextMenu({ x: e.clientX, y: e.clientY, entry });
@@ -817,7 +1217,8 @@ export function FilePane({
         id: 'open',
         label: isDir ? t('contextMenu.openDir') : t('contextMenu.openDefault'),
         shortcut: isDir ? '↵' : formatShortcutDisplay(shortcuts.quickLook),
-        onClick: () => (isDir ? onNavigate(single.path) : onOpenPreview(single)),
+        onClick: () =>
+          isDir ? void requestNavigate(single.path, { fromEntryPath: single.path }) : onOpenPreview(single),
       });
       if (isDir) {
         items.push({
@@ -972,11 +1373,12 @@ export function FilePane({
 
       <PaneToolbar
         paneId={paneId}
+        sessionId={tab.sessionId}
         session={session}
         currentPath={tab.path}
         canGoBack={tab.historyIndex > 0}
         canGoForward={tab.historyIndex < tab.history.length - 1}
-        loading={loading}
+        loading={loading || navigating}
         viewMode={tab.viewMode}
         showHidden={tab.showHidden}
         searchQuery={tab.searchQuery}
@@ -993,16 +1395,14 @@ export function FilePane({
           onGoForward();
         }}
         onGoUp={() => {
-          detachAndCancelActiveSearch();
-          onGoUp();
+          void requestNavigate(getParentPath(tab.path));
         }}
         onRefresh={() => {
           detachAndCancelActiveSearch();
           void loadDirectory();
         }}
         onNavigate={(p) => {
-          detachAndCancelActiveSearch();
-          onNavigate(p);
+          void requestNavigate(p);
         }}
         onChangeViewMode={(viewMode) => onUpdateTab({ viewMode })}
         onToggleHidden={() => onUpdateTab({ showHidden: !tab.showHidden })}
@@ -1168,12 +1568,19 @@ export function FilePane({
         </div>
       )}
 
-      {/* Main File Canvas with Drag & Drop */}
+      {/* Main File Canvas with Drag & Drop + Marquee Selection */}
       <div
         ref={scrollContainerRef}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        onMouseDown={handleCanvasMouseDown}
         onClick={() => {
+          if (suppressNextCanvasClickRef.current) {
+            suppressNextCanvasClickRef.current = false;
+            return;
+          }
           onFocusPane();
+          anchorRef.current = null;
+          focusRef.current = null;
           onSelectPaths([]);
         }}
         onContextMenu={(e) => handleContextMenu(e, null)}
@@ -1195,6 +1602,38 @@ export function FilePane({
             : ''
         }`}
       >
+        {/* Subtle non-blocking loading pill when transitioning between folders */}
+        {(loading || navigating) && entries.length > 0 && (
+          <div className="sticky top-2 float-right mr-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-sm text-[11px] font-medium text-blue-600 dark:text-blue-400 pointer-events-none">
+            <Loader2 size={12} className="animate-spin" />
+            <span>{t('common.loading')}</span>
+          </div>
+        )}
+
+        {/* Rubber-band / Marquee Selection Rectangle */}
+        {marqueeRect && marqueeRect.width > 2 && marqueeRect.height > 2 && (
+          <div
+            style={{
+              left: marqueeRect.left,
+              top: marqueeRect.top,
+              width: marqueeRect.width,
+              height: marqueeRect.height,
+            }}
+            className="absolute z-30 border border-blue-500 bg-blue-500/15 dark:bg-blue-400/20 rounded-[2px] pointer-events-none"
+          />
+        )}
+
+        {/* macOS Swipe Back/Forward Edge Feedback */}
+        {swipeFeedback && (
+          <div
+            className={`fixed top-1/2 -translate-y-1/2 z-40 w-10 h-10 rounded-full bg-slate-900/75 text-white shadow-lg flex items-center justify-center pointer-events-none ${
+              swipeFeedback === 'back' ? 'left-6' : 'right-6'
+            }`}
+          >
+            {swipeFeedback === 'back' ? <ArrowLeft size={18} /> : <ArrowRight size={18} />}
+          </div>
+        )}
+
         {loading && entries.length === 0 ? (
           <div className="p-3 space-y-1.5">
             {Array.from({ length: 10 }).map((_, i) => (
@@ -1312,6 +1751,7 @@ export function FilePane({
               return (
                 <div
                   key={entry.path}
+                  data-entry-path={entry.path}
                   draggable={!isRenaming}
                   onDragStart={(e) => handleRowDragStart(entry, e)}
                   onDragEnd={handleRowDragEnd}
@@ -1394,6 +1834,14 @@ export function FilePane({
                             → {entry.symlinkTarget}
                           </span>
                         )}
+                        {openingPath === entry.path && (
+                          <Loader2
+                            size={13}
+                            className={`ml-auto animate-spin shrink-0 ${
+                              isSelected && isFocused ? 'text-white' : 'text-blue-500'
+                            }`}
+                          />
+                        )}
                         {isSpringing && (
                           <span className="ml-auto text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-blue-600 text-white animate-pulse shrink-0">
                             {t('filePane.springOpening')}
@@ -1457,6 +1905,7 @@ export function FilePane({
               return (
                 <div
                   key={entry.path}
+                  data-entry-path={entry.path}
                   draggable={!isRenaming}
                   onDragStart={(e) => handleRowDragStart(entry, e)}
                   onDragEnd={handleRowDragEnd}
@@ -1482,7 +1931,7 @@ export function FilePane({
                   onClick={(e) => handleItemClick(entry, idx, e)}
                   onDoubleClick={() => !isRenaming && handleItemDoubleClick(entry)}
                   onContextMenu={(e) => handleContextMenu(e, entry)}
-                  className={`flex flex-col items-center p-2.5 rounded-lg text-center transition-colors cursor-default ${
+                  className={`relative flex flex-col items-center p-2.5 rounded-lg text-center transition-colors cursor-default ${
                     dragOverFolderPath === entry.path
                       ? isSpringing
                         ? 'bg-blue-100 dark:bg-blue-900/60 ring-2 ring-blue-500 animate-pulse'
@@ -1494,6 +1943,14 @@ export function FilePane({
                         : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60'
                   } ${isCut ? 'opacity-50' : ''}`}
                 >
+                  {openingPath === entry.path && (
+                    <Loader2
+                      size={13}
+                      className={`absolute top-1.5 right-1.5 animate-spin ${
+                        isSelected && isFocused ? 'text-white' : 'text-blue-500'
+                      }`}
+                    />
+                  )}
                   <FileIcon
                     entry={entry}
                     size={36}
@@ -1531,6 +1988,13 @@ export function FilePane({
           </div>
         )}
       </div>
+
+      {/* Type-Ahead Quick Jump HUD */}
+      {typeAheadHud && (
+        <div className="absolute bottom-9 left-3 z-30 px-2.5 py-1 rounded-md bg-slate-900/90 dark:bg-slate-100/95 text-white dark:text-slate-900 font-mono text-xs shadow-lg pointer-events-none">
+          {typeAheadHud}
+        </div>
+      )}
 
       {/* Quiet Bottom Summary Bar (Finder/Dolphin style) */}
       <div className="h-7 px-3 border-t border-slate-200 dark:border-slate-800/90 bg-[#F8F9FB] dark:bg-[#14171E] flex items-center justify-between text-[11.5px] text-slate-500 dark:text-slate-400 shrink-0 select-none">
