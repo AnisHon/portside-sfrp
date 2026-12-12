@@ -139,7 +139,7 @@ export function TransferDrawer({
                   <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
                     {t('transferDrawer.conflictBody', { name: c.fileName })}
                   </p>
-  
+
                   <div className="rounded-lg bg-slate-50 dark:bg-[#12151C] border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 font-mono tabular-nums text-[11.5px]">
                     <div className="flex justify-between">
                       <span className="text-slate-500">{t('transferDrawer.sourceSize')}</span>
@@ -154,7 +154,7 @@ export function TransferDrawer({
                       <span className="text-slate-900 dark:text-slate-100">{formatDateTime(c.targetMtime)}</span>
                     </div>
                   </div>
-  
+
                   <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
@@ -166,7 +166,7 @@ export function TransferDrawer({
                     />
                     {t('transferDrawer.applyToAll')}
                   </label>
-  
+
                   <div className="pt-2 flex items-center justify-end gap-2">
                     <button
                       type="button"
