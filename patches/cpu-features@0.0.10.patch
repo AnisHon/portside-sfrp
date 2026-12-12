@@ -1,0 +1,9 @@
+diff --git a/src/binding.cc b/src/binding.cc
+--- a/src/binding.cc
++++ b/src/binding.cc
+@@ -146,4 +146,4 @@
+-NAN_MODULE_INIT(init) {
++static void init(v8::Local<v8::Object> target, v8::Local<v8::Value>, void*) {
+   Nan::Set(target, Nan::New<String>("getCPUInfo").ToLocalChecked(),
+     Nan::GetFunction(Nan::New<FunctionTemplate>(GetCPUInfo)).ToLocalChecked());
+ }

@@ -1,5 +1,6 @@
 appId: com.portside.sftp
 productName: Portside SFTP
+icon: public/icon.png
 copyright: Copyright © 2026 Portside SFTP
 
 compression: maximum
@@ -71,7 +72,15 @@ mac:
     - zip
   artifactName: Portside-SFTP-${version}-mac-${arch}.${ext}
 
+# Fast random access when launching directly from the mounted AppImage.
+toolsets:
+  appimage: '1.0.3'
+appImage:
+  compression: zstd
+
 linux:
+  executableName: com.portside.sftp
+  syncDesktopName: true
   category: Utility;System;FileTools
   target:
     - AppImage

@@ -1,6 +1,7 @@
 allowBuilds:
   cpu-features: true
   esbuild: true
+  electron-winstaller: true
   ssh2: true
 minimumReleaseAgeExclude:
   - mermaid@12.4.0
@@ -17,3 +18,6 @@ skills:
     - .cursor/skills
     - .gemini/skills
     - .github/skills
+# Match NODE_MODULE's registration signature on Node 22 and Electron 45.
+patchedDependencies:
+  cpu-features@0.0.10: patches/cpu-features@0.0.10.patch

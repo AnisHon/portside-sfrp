@@ -17,16 +17,27 @@ npm install -D electron electron-builder
 ### Linux 通用可执行程序（AppImage，无需 deb / rpm）
 
 ```bash
-npm run pack:linux
+pnpm run pack:linux
 ```
 
-- 输出文件：`release/Portside-SFTP-0.0.0-x64.AppImage`（或在 ARM64 机器上生成 `arm64.AppImage`）
+- x86_64 构建产物为 `release/Portside-SFTP-<版本>-linux-x86_64.AppImage`。
 - 运行方式：
   ```bash
   chmod +x release/Portside-SFTP-*.AppImage
   ./release/Portside-SFTP-*.AppImage
   ```
 - 兼容 Ubuntu、Debian、Fedora、Arch、openSUSE 等主流桌面发行版，可直接与 Dolphin / Nautilus 双向拖拽和跨应用复制粘贴。
+
+#### Wayland 和 X11
+
+默认由 Electron 根据桌面会话选择显示后端。在 KDE Wayland 中可以直接启动。需要排查显示问题时，可为单次启动指定后端。
+
+```bash
+./release/Portside-SFTP-*.AppImage --ozone-platform=wayland
+./release/Portside-SFTP-*.AppImage --ozone-platform=x11
+```
+
+应用图标源文件为 `public/icon.png`。手动创建桌面入口时，请使用文件名 `com.portside.sftp.desktop` 以匹配 Wayland 应用 ID，并将 `Icon` 设为图标的绝对路径。
 
 ### macOS（.dmg / .zip，支持 Apple Silicon & Intel）
 

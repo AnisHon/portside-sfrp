@@ -1,6 +1,7 @@
 {
   "name": "react-example",
   "private": true,
+  "desktopName": "com.portside.sftp.desktop",
   "version": "1.0.0",
   "description": "Portside SFTP — Cross-platform SSH/SFTP & local dual-pane file manager",
   "author": "Portside SFTP",
@@ -12,11 +13,12 @@
     "build": "vite build",
     "build:desktop": "node scripts/build-desktop.mjs",
     "pack:mac": "npm run build && npm run build:desktop && npx electron-builder --mac --config electron-builder.yml",
-    "pack:linux": "npm run build && npm run build:desktop && npx electron-builder --linux AppImage --config electron-builder.yml",
+    "pack:linux": "pnpm run build && pnpm run build:desktop && electron-builder --linux AppImage --publish never --config electron-builder.yml",
     "pack:win": "npm run build && npm run build:desktop && npx electron-builder --win --config electron-builder.yml",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron release server.js",
-    "lint": "tsc --noEmit"
+    "test": "node --import tsx --test tests/preferences.test.mjs tests/terminal.test.mjs",
+    "lint": "tsc --noEmit && node scripts/check-locales.mjs"
   },
   "dependencies": {
     "archiver": "^8.0.0",
@@ -39,7 +41,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",
     "lucide-react": "^0.546.0",

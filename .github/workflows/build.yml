@@ -102,6 +102,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check types and translations
+        run: pnpm run lint
+
+      - name: Test preferences
+        run: pnpm test
+
       - name: Build frontend
         run: pnpm run build
 
