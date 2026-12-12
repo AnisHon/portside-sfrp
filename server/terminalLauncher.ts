@@ -35,6 +35,7 @@ export interface TerminalLauncherEnv {
   env: NodeJS.ProcessEnv;
   fileExists: (candidate: string) => boolean;
   isExecutable: (candidate: string) => boolean;
+  readText: (candidate: string) => string;
   realpath: (candidate: string) => string | null;
 }
 
@@ -232,6 +233,19 @@ export const BUILTIN_TERMINAL_PRESETS: readonly TerminalProfile[] = [
     priority: 50,
   },
   {
+    id: 'xdg-terminal-exec',
+    name: 'System Default (xdg-terminal-exec)',
+    platforms: ['linux'],
+    executable: 'xdg-terminal-exec',
+    strategy: 'argv',
+    sshArgsTemplate: ['-e', '{sshArgs...}'],
+    localArgsTemplate: [],
+    passCwdOnLocal: true,
+    builtin: true,
+    priority: 41,
+  },
+
+  {
     id: 'x-terminal-emulator',
     name: 'System Default (x-terminal-emulator)',
     platforms: ['linux'],
@@ -354,6 +368,13 @@ function createDefaultEnv(platform: TerminalPlatform = normalizePlatform()): Ter
     env: process.env,
     fileExists: defaultFileExists,
     isExecutable: (c) => defaultIsExecutable(c, platform),
+    readText(candidate) {
+      try {
+        return fs.readFileSync(candidate, 'utf8');
+      } catch {
+        return '';
+      }
+    },
     realpath: defaultRealpath,
   };
 }
@@ -802,60 +823,57 @@ function buildMacOsAppleScriptInvocation(
 
 function detectSystemDefaultId(
   detected: DetectedTerminalInfo[],
-  envCtx: TerminalLauncherEnv
+  { platform, env, readText, realpath }: TerminalLauncherEnv
 ): string | null {
-  const availableMap = new Map<string, DetectedTerminalInfo>();
-  for (const item of detected) {
-    if (item.available) availableMap.set(item.profile.id, item);
+  const available = detected.filter((item) => item.available);
+  if (platform === 'darwin') {
+    const app = env.PORTSIDE_MACOS_SSH_APP?.replace(/\/+$/, '').toLowerCase();
+    if (!app) return null;
+    return available.find(({ profile, resolvedPath }) =>
+      [resolvedPath, ...(profile.detectPaths ?? [])].some((candidate) =>
+        candidate?.toLowerCase().split('/contents/')[0] === app
+      )
+    )?.profile.id ?? null;
+  }
+  if (platform !== 'linux') return null;
+
+  // Only match installed profiles. Configuration values are never shell commands.
+  const match = (value?: string) => {
+    if (!value) return null;
+    const id = path.posix.basename(value.trim()).toLowerCase().replace(/\.desktop(:.*)?$/, '');
+    return available.find(({ profile }) => {
+      const executable = path.posix.basename(profile.executable).toLowerCase();
+      return id === profile.id.toLowerCase() || id === executable || id.endsWith('.' + executable)
+        || (id === 'org.gnome.terminal' && profile.id === 'gnome-terminal');
+    })?.profile.id ?? null;
+  };
+
+  const explicit = match(env.TERMINAL);
+  if (explicit) return explicit;
+  const config = env.XDG_CONFIG_HOME || path.posix.join(env.HOME || os.homedir(), '.config');
+  const desktops = (env.XDG_CURRENT_DESKTOP || env.DESKTOP_SESSION || '')
+    .toLowerCase().split(':').filter((name) => /^[\w-]+$/.test(name));
+  if (desktops.some((name) => name === 'kde' || name.startsWith('plasma'))) {
+    const general = readText(path.posix.join(config, 'kdeglobals')).split(/^\[/m)
+      .find((section) => section.startsWith('General]'));
+    const kde = match(general?.match(/^TerminalApplication\s*=\s*(.+)$/m)?.[1])
+      ?? match(general?.match(/^TerminalService\s*=\s*(.+)$/m)?.[1]);
+    if (kde) return kde;
   }
 
-  if (envCtx.platform === 'linux') {
-    // 1. Respect user's $TERMINAL environment variable if it matches an available profile
-    const envTerm = envCtx.env.TERMINAL?.trim();
-    if (envTerm) {
-      const envBase = path.posix.basename(envTerm).toLowerCase();
-      for (const item of detected) {
-        if (!item.available) continue;
-        const execBase = path.posix.basename(item.profile.executable).toLowerCase();
-        if (item.profile.id.toLowerCase() === envBase || execBase === envBase) {
-          return item.profile.id;
-        }
-      }
-    }
-
-    // 2. Respect desktop environment native terminal (KDE -> Konsole, GNOME -> GNOME Terminal, XFCE -> xfce4-terminal)
-    const desktop = `${envCtx.env.XDG_CURRENT_DESKTOP || ''} ${envCtx.env.DESKTOP_SESSION || ''}`.toLowerCase();
-    if (desktop.includes('kde') || desktop.includes('plasma')) {
-      if (availableMap.has('konsole')) return 'konsole';
-    } else if (desktop.includes('gnome') || desktop.includes('ubuntu')) {
-      if (availableMap.has('gnome-terminal')) return 'gnome-terminal';
-    } else if (desktop.includes('xfce')) {
-      if (availableMap.has('xfce4-terminal')) return 'xfce4-terminal';
-    }
-
-    // 3. Resolve Debian/Ubuntu x-terminal-emulator symlink to a known rich profile when possible
-    const xte = availableMap.get('x-terminal-emulator');
-    if (xte?.resolvedPath) {
-      const real = envCtx.realpath(xte.resolvedPath);
-      if (real) {
-        const realBase = path.posix.basename(real).toLowerCase();
-        for (const item of detected) {
-          if (!item.available || item.profile.id === 'x-terminal-emulator') continue;
-          const execBase = path.posix.basename(item.profile.executable).toLowerCase();
-          if (realBase === execBase || realBase.startsWith(`${execBase}.`)) {
-            return item.profile.id;
-          }
-        }
-      }
+  // Let the XDG helper handle desktop actions, Flatpak and vendor lists when installed.
+  if (available.some(({ profile }) => profile.id === 'xdg-terminal-exec')) return 'xdg-terminal-exec';
+  for (const prefix of [...desktops.map((name) => name + '-'), '']) {
+    const list = readText(path.posix.join(config, prefix + 'xdg-terminals.list'));
+    for (const line of list.split(/\r?\n/)) {
+      if (!/^[\w.-]+\.desktop(:.*)?$/.test(line.trim())) continue;
+      const selected = match(line);
+      if (selected) return selected;
     }
   }
-
-  // Fallback: highest priority available profile (macOS -> Terminal.app, Windows -> wt.exe -> pwsh -> powershell)
-  const sorted = detected
-    .filter((d) => d.available)
-    .sort((a, b) => (b.profile.priority ?? 50) - (a.profile.priority ?? 50));
-
-  return sorted[0]?.profile.id ?? null;
+  const wrapper = available.find(({ profile }) => profile.id === 'x-terminal-emulator');
+  if (!wrapper?.resolvedPath) return null;
+  return match(realpath(wrapper.resolvedPath) ?? '') ?? wrapper.profile.id;
 }
 
 export function createTerminalLauncher(
@@ -911,6 +929,7 @@ export function createTerminalLauncher(
       sshAvailable: Boolean(sshPath),
       ...(sshPath ? { sshPath } : {}),
       systemDefaultId,
+      autoTerminalId: systemDefaultId ?? terminals.find((item) => item.available)?.profile.id ?? null,
       preferredTerminalId: prefs?.preferredTerminalId || 'auto',
       terminals,
     };
@@ -956,24 +975,15 @@ export function createTerminalLauncher(
             : `未找到终端配置：${overrideTerminalId}`
         );
       }
-      // Otherwise fall back to system default / best available terminal
-      if (status.systemDefaultId) {
-        const fb = status.terminals.find((t) => t.profile.id === status.systemDefaultId);
-        if (fb && fb.available && fb.resolvedPath) {
-          return { profile: fb.profile, resolvedPath: fb.resolvedPath, usedFallback: true };
-        }
-      }
-      throw new Error(
-        `首选终端「${exact?.profile.name ?? requestedId}」未安装，且未检测到可用的系统回退终端。请在「偏好设置 → 终端」中配置终端。`
-      );
     }
 
-    // Auto mode: system default + fallback chain
-    if (status.systemDefaultId) {
-      const def = status.terminals.find((t) => t.profile.id === status.systemDefaultId);
-      if (def && def.available && def.resolvedPath) {
-        return { profile: def.profile, resolvedPath: def.resolvedPath, usedFallback: false };
-      }
+    const automatic = status.terminals.find((item) => item.profile.id === status.autoTerminalId);
+    if (automatic?.resolvedPath) {
+      return {
+        profile: automatic.profile,
+        resolvedPath: automatic.resolvedPath,
+        usedFallback: requestedId !== 'auto' || !status.systemDefaultId,
+      };
     }
 
     // Last-resort $TERMINAL on Linux even if not in preset list
