@@ -1,31 +1,8 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from 'react';
 import type { LocaleCode } from '../shared/types';
-import { en } from './locales/en';
-import { zhCN } from './locales/zh-CN';
-
-type DotNestedKeys<T, Prefix extends string = ''> = {
-  [K in keyof T & string]: T[K] extends string
-    ? `${Prefix}${K}`
-    : DotNestedKeys<T[K], `${Prefix}${K}.`>;
-}[keyof T & string];
-
-export type TranslationKey = DotNestedKeys<typeof en>;
-
-export interface LocaleMeta {
-  code: LocaleCode;
-  label: string;
-  shortLabel: string;
-}
-
-export const SUPPORTED_LOCALES: LocaleMeta[] = [
-  { code: 'zh-CN', label: '简体中文', shortLabel: '中文' },
-  { code: 'en', label: 'English', shortLabel: 'EN' },
-];
-
-const MESSAGES: Record<LocaleCode, Record<string, unknown>> = {
-  en: en as unknown as Record<string, unknown>,
-  'zh-CN': zhCN as unknown as Record<string, unknown>,
-};
+import languages from './languages.json';
+import { SUPPORTED_LOCALES, translator, type LocaleMeta, type TranslateFn } from './messages';
+export type { TranslationKey, TranslateFn } from './messages';
 
 const STORAGE_KEY = 'portside-locale';
 
@@ -33,31 +10,18 @@ export function detectInitialLocale(): LocaleCode {
   if (typeof window !== 'undefined') {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved === 'en' || saved === 'zh-CN') return saved;
+      if (saved && Object.hasOwn(languages, saved)) return saved as LocaleCode;
     } catch {
       // Ignore storage access errors
     }
-    const navLang = (navigator.language || '').toLowerCase();
-    if (navLang.startsWith('zh')) return 'zh-CN';
-    if (navLang) return 'en';
-  }
-  return 'zh-CN';
-}
-
-function resolveKey(dict: Record<string, unknown>, key: string): string | undefined {
-  const parts = key.split('.');
-  let current: unknown = dict;
-  for (const part of parts) {
-    if (current && typeof current === 'object' && part in (current as Record<string, unknown>)) {
-      current = (current as Record<string, unknown>)[part];
-    } else {
-      return undefined;
+    for (const lang of navigator.languages) {
+      const match = SUPPORTED_LOCALES.find(item => item.code === lang)
+        ?? SUPPORTED_LOCALES.find(item => item.code.split('-')[0] === lang.split('-')[0]);
+      if (match) return match.code;
     }
   }
-  return typeof current === 'string' ? current : undefined;
+  return 'en';
 }
-
-export type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 
 interface I18nContextValue {
   locale: LocaleCode;
@@ -72,6 +36,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocaleState] = useState<LocaleCode>(detectInitialLocale);
 
   const setLocale = useCallback((code: LocaleCode) => {
+    document.documentElement.lang = code;
     setLocaleState(code);
     try {
       localStorage.setItem(STORAGE_KEY, code);
@@ -80,21 +45,9 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const t = useCallback<TranslateFn>(
-    (key, vars) => {
-      const template =
-        resolveKey(MESSAGES[locale], key) ??
-        resolveKey(MESSAGES.en, key) ??
-        key;
-      if (!vars) return template;
-      return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k) =>
-        k in vars ? String(vars[k]) : `{${k}}`
-      );
-    },
-    [locale]
-  );
+  const t = useMemo(() => translator(locale), [locale]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.lang = locale;
     document.title = t('app.title');
   }, [locale, t]);
