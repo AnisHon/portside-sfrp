@@ -1,50 +1,7 @@
 import type { ShortcutActionId } from '../shared/types';
 
-export const DEFAULT_SHORTCUTS: Record<ShortcutActionId, string> = {
-  quickLook: 'Space',
-  rename: 'F2',
-  newFolder: 'Mod+Shift+N',
-  copy: 'Mod+C',
-  cut: 'Mod+X',
-  selectAll: 'Mod+A',
-  delete: 'Delete',
-  toggleHidden: 'Mod+Shift+.',
-  focusPath: 'Mod+L',
-  focusSearch: 'Mod+F',
-  newTab: 'Mod+T',
-  closeTab: 'Mod+W',
-  toggleSplit: 'F3',
-  refresh: 'F5',
-  properties: 'Mod+I',
-  goBack: 'Alt+ArrowLeft',
-  goForward: 'Alt+ArrowRight',
-  goUp: 'Alt+ArrowUp',
-  openInTerminal: 'Mod+Shift+T',
-  openSettings: 'Mod+,',
-};
-
-export const SHORTCUT_ACTION_ORDER: ShortcutActionId[] = [
-  'quickLook',
-  'rename',
-  'newFolder',
-  'copy',
-  'cut',
-  'selectAll',
-  'delete',
-  'toggleHidden',
-  'focusPath',
-  'focusSearch',
-  'newTab',
-  'closeTab',
-  'toggleSplit',
-  'refresh',
-  'properties',
-  'goBack',
-  'goForward',
-  'goUp',
-  'openInTerminal',
-  'openSettings',
-];
+import { DEFAULT_SHORTCUTS, SHORTCUT_ACTION_ORDER } from '../shared/shortcuts';
+export { DEFAULT_SHORTCUTS, SHORTCUT_ACTION_ORDER };
 
 export function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;

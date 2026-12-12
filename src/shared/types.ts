@@ -140,7 +140,7 @@ export type OpenMode =
   | 'hex'
   | 'download';
 
-export type LocaleCode = 'en' | 'zh-CN';
+export type LocaleCode = keyof typeof import('../i18n/languages.json');
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type RowDensity = 'comfortable' | 'compact';
 export type DefaultConflictPolicy = 'ask' | ConflictAction;
@@ -206,6 +206,7 @@ export interface TerminalStatusResponse {
   sshAvailable: boolean;
   sshPath?: string;
   systemDefaultId: string | null;
+  autoTerminalId: string | null;
   preferredTerminalId: string;
   terminals: DetectedTerminalInfo[];
 }
@@ -231,6 +232,13 @@ export interface FileOpenPreferences {
   extensionMap: Record<string, OpenMode>;
   fallbackTextMode: 'code' | 'editor';
   locale?: LocaleCode;
+  downloadDirectory?: string;
+  askDownloadLocation?: boolean;
+  revealAfterDownload?: boolean;
+  startSplit?: boolean;
+  foldersFirst?: boolean;
+  expandTransfers?: boolean;
+  mediaVolume?: number;
   theme?: ThemeMode;
   showSandboxServer?: boolean;
   rowDensity?: RowDensity;
