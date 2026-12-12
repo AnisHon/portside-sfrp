@@ -25,11 +25,17 @@ export function formatEta(seconds: number | null): string {
   return `${h}h ${m % 60}m`;
 }
 
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+
 export function formatDateTime(ms: number): string {
-  if (!ms) return '—';
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (!Number.isFinite(ms) || !ms) return '—';
+  const locale = document.documentElement.lang || navigator.language;
+  let formatter = dateFormats.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' });
+    dateFormats.set(locale, formatter);
+  }
+  return formatter.format(ms);
 }
 
 export function getParentPath(currentPath: string): string {

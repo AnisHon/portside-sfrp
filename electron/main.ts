@@ -1,3 +1,5 @@
+import { installDownloads } from './downloads';
+import { installWindows, windowIcon } from './windows';
 /**
  * Portside SFTP — Electron Main Process (macOS, Linux AppImage, Windows .exe)
  * Starts the bundled Node/Express + SSH2/SFTP backend on an ephemeral loopback port
@@ -7,23 +9,8 @@
 
 import { fork, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
+import { dialog } from 'electron';
 import path from 'node:path';
-
-interface ElectronBrowserWindow {
-  loadURL: (url: string) => Promise<void>;
-  on: (event: string, cb: (...args: unknown[]) => void) => void;
-  isDestroyed: () => boolean;
-  isMinimized: () => boolean;
-  restore: () => void;
-  show: () => void;
-  focus: () => void;
-  webContents: {
-    setWindowOpenHandler: (fn: (details: { url: string }) => { action: string }) => void;
-    send: (channel: string, ...args: unknown[]) => void;
-  };
-}
 
 // Electron is provided at desktop runtime when packaged via electron-builder
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -32,15 +19,13 @@ const electron = require('electron') as {
     name: string;
     isPackaged: boolean;
     getAppPath: () => string;
+    getApplicationInfoForProtocol: Electron.App['getApplicationInfoForProtocol'];
     whenReady: () => Promise<void>;
     quit: () => void;
     exit: (exitCode?: number) => void;
     on: (event: string, cb: (...args: unknown[]) => void) => void;
   };
-  BrowserWindow: {
-    new (opts: Record<string, unknown>): ElectronBrowserWindow;
-    getAllWindows: () => ElectronBrowserWindow[];
-  };
+  BrowserWindow: typeof Electron.BrowserWindow;
   Menu: {
     buildFromTemplate: (template: Record<string, unknown>[]) => unknown;
     setApplicationMenu: (menu: unknown) => void;
@@ -56,59 +41,42 @@ const electron = require('electron') as {
     ) => void;
     handle: (channel: string, cb: (_event: unknown, ...args: unknown[]) => unknown) => void;
   };
-  shell: {
-    openExternal: (url: string) => Promise<void>;
-  };
 };
 
-const { app, BrowserWindow, Menu, clipboard, ipcMain, shell } = electron;
+const { app, BrowserWindow, Menu, clipboard, ipcMain } = electron;
 
 let serverProcess: ChildProcess | null = null;
 let backendUrl: string | null = null;
 let backendStartPromise: Promise<string> | null = null;
-let mainWindow: ElectronBrowserWindow | null = null;
+let mainWindow: Electron.BrowserWindow | null = null;
 let creatingWindowPromise: Promise<void> | null = null;
 let isQuitting = false;
 
-function findFreePort(): Promise<number> {
+function waitForBackend(child: ChildProcess): Promise<string> {
   return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 3000;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-function waitForBackend(url: string, timeoutMs = 15000): Promise<void> {
-  const started = Date.now();
-  return new Promise((resolve, reject) => {
-    const attempt = () => {
-      const req = http.get(`${url}/api/system`, (res) => {
-        res.resume();
-        if (res.statusCode && res.statusCode < 500) {
-          resolve();
-        } else {
-          retry();
-        }
-      });
-      req.on('error', retry);
-      req.setTimeout(1000, () => {
-        req.destroy();
-        retry();
-      });
-    };
-    const retry = () => {
-      if (Date.now() - started > timeoutMs) {
-        reject(new Error('Portside SFTP 后端启动超时'));
-      } else {
-        setTimeout(attempt, 180);
-      }
-    };
-    attempt();
+    const timeout = setTimeout(() => fail(new Error('Backend startup timed out')), 15000);
+    function cleanup() {
+      clearTimeout(timeout);
+      child.off('message', ready);
+      child.off('exit', exited);
+      child.off('error', fail);
+    }
+    function fail(error: Error) {
+      cleanup();
+      reject(error);
+    }
+    function exited() {
+      fail(new Error('Backend exited before listening'));
+    }
+    function ready(message: { type?: string; port?: number }) {
+      const port = message?.port;
+      if (message?.type !== 'listening' || !port || !Number.isInteger(port) || port < 1 || port > 65535) return;
+      cleanup();
+      resolve(`http://127.0.0.1:${port}`);
+    }
+    child.on('message', ready);
+    child.once('exit', exited);
+    child.once('error', fail);
   });
 }
 
@@ -142,18 +110,22 @@ async function ensureEmbeddedBackend(): Promise<string> {
   }
 
   backendStartPromise = (async () => {
-    const port = await findFreePort();
     const appRoot = app.getAppPath();
     const serverScript = path.join(appRoot, 'dist-electron', 'server.cjs');
     const distDir = path.join(appRoot, 'dist');
 
+    // Launch Services exposes a handler for SSH URLs, not a global shell preference.
+    const sshApp = process.platform === 'darwin'
+      ? await app.getApplicationInfoForProtocol('ssh://localhost').catch(() => null)
+      : null;
     const child = fork(serverScript, [], {
       env: {
         ...process.env,
         NODE_ENV: 'production',
         HOST: '127.0.0.1',
-        PORT: String(port),
+        PORT: '0',
         PORTSIDE_DIST_DIR: distDir,
+        PORTSIDE_MACOS_SSH_APP: sshApp?.path,
       },
       stdio: 'inherit',
     });
@@ -166,8 +138,7 @@ async function ensureEmbeddedBackend(): Promise<string> {
       }
     });
 
-    const baseUrl = `http://127.0.0.1:${port}`;
-    await waitForBackend(baseUrl);
+    const baseUrl = await waitForBackend(child);
     backendUrl = baseUrl;
     return baseUrl;
   })().finally(() => {
@@ -189,8 +160,10 @@ async function openOrFocusMainWindow(): Promise<void> {
   }
 
   creatingWindowPromise = (async () => {
-    const url = await ensureEmbeddedBackend();
+    const backend = ensureEmbeddedBackend();
     const win = new BrowserWindow({
+      show: false,
+      icon: windowIcon,
       width: 1360,
       height: 860,
       minWidth: 960,
@@ -206,12 +179,8 @@ async function openOrFocusMainWindow(): Promise<void> {
     });
     mainWindow = win;
 
-    win.webContents.setWindowOpenHandler(({ url: externalUrl }) => {
-      if (externalUrl.startsWith('https://') || externalUrl.startsWith('http://')) {
-        void shell.openExternal(externalUrl);
-      }
-      return { action: 'deny' };
-    });
+    installWindows(win);
+    installDownloads(win);
 
     // Forward macOS native trackpad swipe gesture ('left' | 'right' | 'up' | 'down')
     win.on('swipe', (_event, direction) => {
@@ -236,6 +205,11 @@ async function openOrFocusMainWindow(): Promise<void> {
       }
     });
 
+    const url = await backend;
+    if (win.isDestroyed() || isQuitting) return;
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed() && !isQuitting) win.show();
+    });
     await win.loadURL(url);
   })().finally(() => {
     creatingWindowPromise = null;
@@ -354,6 +328,10 @@ ipcMain.handle('portside:write-clipboard-uris', (_event, pathsArg) => {
 app.whenReady().then(async () => {
   setupApplicationMenu();
   await openOrFocusMainWindow();
+}).catch(error => {
+  if (isQuitting) return;
+  dialog.showErrorBox('Portside SFTP', String(error));
+  app.quit();
 });
 
 // macOS Dock icon click / Cmd+Tab reopen when all windows were closed

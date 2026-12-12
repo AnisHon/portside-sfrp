@@ -1,5 +1,12 @@
+import type { FileOpenPreferences } from '../src/shared/types';
+
 export interface PortsideDesktopBridge {
   platform: string;
+  defaultDownloadFolder: () => Promise<string>;
+  chooseDownloadFolder: () => Promise<string | null>;
+  savePreferences: (prefs: FileOpenPreferences) => Promise<FileOpenPreferences>;
+  focusWindow: (name: string) => void;
+  onWindowClosed: (callback: (name: string) => void) => () => void;
   startNativeDrag: (localFilePath: string) => void;
   readClipboardFilePaths: () => Promise<string[]>;
   writeClipboardFilePaths: (localFilePaths: string[]) => Promise<void>;
@@ -27,6 +34,17 @@ try {
 
   contextBridge.exposeInMainWorld('portsideDesktop', {
     platform: process.platform,
+    defaultDownloadFolder: () => ipcRenderer.invoke('portside:download-folder') as Promise<string>,
+    chooseDownloadFolder: () => ipcRenderer.invoke('portside:choose-folder') as Promise<string | null>,
+    savePreferences: prefs => ipcRenderer.invoke('portside:save-preferences', prefs) as Promise<FileOpenPreferences>,
+    focusWindow: name => ipcRenderer.send('portside:focus', name),
+    onWindowClosed: callback => {
+      const listener = (_event: unknown, name: unknown) => {
+        if (typeof name === 'string') callback(name);
+      };
+      ipcRenderer.on('portside:closed', listener);
+      return () => ipcRenderer.removeListener('portside:closed', listener);
+    },
     startNativeDrag: (localFilePath: string) => ipcRenderer.send('portside:start-drag', localFilePath),
     readClipboardFilePaths: () =>
       ipcRenderer.invoke('portside:read-clipboard-uris') as Promise<string[]>,

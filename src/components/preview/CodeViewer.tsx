@@ -14,8 +14,8 @@ import protobuf from 'highlight.js/lib/languages/protobuf';
 import scala from 'highlight.js/lib/languages/scala';
 import { Check, Copy, Loader2, WrapText } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useI18n } from '../i18n';
-import { formatBytes } from '../utils/format';
+import { useI18n } from '../../i18n';
+import { formatBytes } from '../../utils/format';
 
 hljs.registerLanguage('cmake', cmake);
 hljs.registerLanguage('dart', dart);

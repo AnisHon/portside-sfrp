@@ -10,9 +10,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useI18n } from '../i18n';
-import type { SafetyStatusResponse, SessionInfo } from '../shared/types';
-import { getBaseName } from '../utils/format';
+import { useI18n } from '../../i18n';
+import type { SafetyStatusResponse, SessionInfo } from '../../shared/types';
+import { getBaseName } from '../../utils/format';
 
 export interface WorkspaceTab {
   id: string;

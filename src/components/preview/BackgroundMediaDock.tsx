@@ -11,8 +11,8 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { useI18n } from '../i18n';
-import type { BackgroundMediaState } from '../shared/types';
+import { useI18n } from '../../i18n';
+import type { BackgroundMediaState } from '../../shared/types';
 import { formatMediaTime } from './MediaPlayer';
 
 interface BackgroundMediaDockProps {

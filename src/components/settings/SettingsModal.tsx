@@ -1,55 +1,49 @@
+import { defaultPreferences } from '../../shared/preferences';
+import { PreferenceSections, type PreferenceDraft, type PreferenceSection } from './PreferenceSections';
+import { useHostWindow } from '../common/NativeWindow';
 import {
   AlertTriangle,
   CheckCircle2,
   Copy,
   FileCode2,
   FolderCog,
-  Globe,
+  Download,
   Keyboard,
-  Lock,
-  Monitor,
-  Moon,
   Palette,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Settings,
-  ShieldCheck,
-  Sun,
   Terminal,
   Trash2,
   Wrench,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api } from '../api/client';
-import { useI18n } from '../i18n';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
 import type {
-  DefaultConflictPolicy,
   FileOpenPreferences,
-  LocaleCode,
   OpenMode,
-  RowDensity,
   ShortcutActionId,
   TerminalPlatform,
   TerminalProfile,
   TerminalStatusResponse,
   ThemeMode,
-} from '../shared/types';
-import { getOpenModeOptions } from '../utils/format';
+} from '../../shared/types';
+import { getOpenModeOptions } from '../../utils/format';
 import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_ACTION_ORDER,
   eventToShortcutCombo,
   formatShortcutDisplay,
   getEffectiveShortcuts,
-} from '../utils/shortcuts';
-import { CustomSelect } from './CustomSelect';
+} from '../../utils/shortcuts';
+import { CustomSelect } from '../common/CustomSelect';
 
 export type SettingsSection =
-  | 'general'
-  | 'behavior'
+  | PreferenceSection
   | 'terminal'
   | 'open-with'
   | 'shortcuts'
@@ -59,10 +53,8 @@ interface SettingsModalProps {
   preferences: FileOpenPreferences;
   initialSection?: SettingsSection;
   onClose: () => void;
-  onChangeLocale: (next: LocaleCode) => void;
   onPreviewTheme?: (theme: ThemeMode) => void;
   onSavePreferences: (prefs: FileOpenPreferences) => Promise<void>;
-  onResetDefaults: () => Promise<void>;
   onOpenSafetyStatus: () => void;
 }
 
@@ -138,51 +130,33 @@ export function SettingsModal({
   preferences,
   initialSection = 'general',
   onClose,
-  onChangeLocale,
   onPreviewTheme,
   onSavePreferences,
-  onResetDefaults,
   onOpenSafetyStatus,
 }: SettingsModalProps) {
-  const { locale, locales, t } = useI18n();
+  const window = useHostWindow();
+  const { locale, t } = useI18n();
   const [section, setSection] = useState<SettingsSection>(initialSection);
 
-  // Draft preference states
-  const [theme, setTheme] = useState<ThemeMode>(preferences.theme ?? 'system');
-  const [rowDensity, setRowDensity] = useState<RowDensity>(preferences.rowDensity ?? 'comfortable');
-  const [defaultViewMode, setDefaultViewMode] = useState<'list' | 'grid'>(
-    preferences.defaultViewMode ?? 'list'
-  );
-  const [defaultShowHidden, setDefaultShowHidden] = useState<boolean>(
-    Boolean(preferences.defaultShowHidden)
-  );
-  const [springLoadedDelayMs, setSpringLoadedDelayMs] = useState<number>(
-    typeof preferences.springLoadedDelayMs === 'number' ? preferences.springLoadedDelayMs : 800
-  );
-  const [defaultConflictPolicy, setDefaultConflictPolicy] = useState<DefaultConflictPolicy>(
-    preferences.defaultConflictPolicy ?? 'ask'
-  );
-  const [showSandboxServer, setShowSandboxServer] = useState<boolean>(
-    Boolean(preferences.showSandboxServer)
-  );
-  const [extMap, setExtMap] = useState<Record<string, OpenMode>>({ ...preferences.extensionMap });
-  const [fallbackTextMode, setFallbackTextMode] = useState<'code' | 'editor'>(
-    preferences.fallbackTextMode
-  );
-  const [shortcutOverrides, setShortcutOverrides] = useState<
-    Partial<Record<ShortcutActionId, string>>
-  >({ ...(preferences.shortcuts || {}) });
+  const [draft, setDraft] = useState<PreferenceDraft>(() => ({
+    ...defaultPreferences, ...preferences, locale,
+  }));
+  const [saveError, setSaveError] = useState(false);
+  const [resetPending, setResetPending] = useState(false);
+  const update = (patch: Partial<PreferenceDraft>) => {
+    setDraft(prev => ({ ...prev, ...patch }));
+    if (patch.theme) onPreviewTheme?.(patch.theme);
+  };
+  const { showSandboxServer, extensionMap: extMap, fallbackTextMode, shortcuts: shortcutOverrides } = draft;
+  const { preferredTerminalId, customCommand: customTerminalCommand = '', customProfiles: customTerminalProfiles } = draft.terminal;
+  const updateTerminal = (patch: Partial<PreferenceDraft['terminal']>) => {
+    setDraft(prev => ({ ...prev, terminal: { ...prev.terminal, ...patch } }));
+  };
+  const setPreferredTerminalId = (preferredTerminalId: string) => updateTerminal({ preferredTerminalId });
+  const setShortcutOverrides = useCallback((change: (current: PreferenceDraft['shortcuts']) => PreferenceDraft['shortcuts']) => {
+    setDraft(prev => ({ ...prev, shortcuts: change(prev.shortcuts) }));
+  }, []);
 
-  // External Terminal & Data-Driven Profiles state
-  const [preferredTerminalId, setPreferredTerminalId] = useState<string>(
-    preferences.terminal?.preferredTerminalId || 'auto'
-  );
-  const [customTerminalCommand, setCustomTerminalCommand] = useState<string>(
-    preferences.terminal?.customCommand || ''
-  );
-  const [customTerminalProfiles, setCustomTerminalProfiles] = useState<TerminalProfile[]>(
-    () => (preferences.terminal?.customProfiles || []).map((p) => ({ ...p }))
-  );
   const [terminalStatus, setTerminalStatus] = useState<TerminalStatusResponse | null>(null);
   const [detectingTerminals, setDetectingTerminals] = useState(false);
   const [profileEditor, setProfileEditor] = useState<{
@@ -213,8 +187,8 @@ export function SettingsModal({
   }, []);
 
   useEffect(() => {
-    void refreshTerminalStatus();
-  }, [refreshTerminalStatus]);
+    if (section === 'terminal') void refreshTerminalStatus();
+  }, [section, refreshTerminalStatus]);
 
   const effectiveShortcuts = useMemo(
     () => getEffectiveShortcuts(shortcutOverrides),
@@ -267,7 +241,7 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onCaptureKeyDown, true);
     return () => window.removeEventListener('keydown', onCaptureKeyDown, true);
-  }, [recordingAction]);
+  }, [recordingAction, setShortcutOverrides]);
 
   // Close on Escape when not recording a shortcut
   useEffect(() => {
@@ -296,55 +270,35 @@ export function SettingsModal({
   const handleAddRule = () => {
     const clean = newExt.replace(/^\./, '').trim().toLowerCase();
     if (!clean) return;
-    setExtMap((prev) => ({ ...prev, [clean]: newMode }));
+    update({ extensionMap: { ...extMap, [clean]: newMode } });
     setNewExt('');
   };
 
   const handleDeleteRule = (ext: string) => {
-    setExtMap((prev) => {
-      const next = { ...prev };
-      delete next[ext];
-      return next;
-    });
+    const next = { ...extMap };
+    delete next[ext];
+    update({ extensionMap: next });
   };
 
-  const handleThemeChange = (next: ThemeMode) => {
-    setTheme(next);
-    onPreviewTheme?.(next);
-  };
-
-  const handleCancel = () => {
-    // Revert live theme preview if cancelled
-    if (preferences.theme && preferences.theme !== theme) {
-      onPreviewTheme?.(preferences.theme);
-    } else if (!preferences.theme && theme !== 'system') {
-      onPreviewTheme?.('system');
-    }
-    onClose();
+  const resetDraft = () => {
+    update({ ...defaultPreferences, locale });
+    setProfileEditor(null);
+    setRecordingAction(null);
+    setResetPending(true);
+    setSaveError(false);
   };
 
   const handleSave = async () => {
     setSaving(true);
+    setSaveError(false);
     try {
       await onSavePreferences({
-        extensionMap: extMap,
-        fallbackTextMode,
-        locale,
-        theme,
-        showSandboxServer,
-        rowDensity,
-        defaultViewMode,
-        defaultShowHidden,
-        defaultConflictPolicy,
-        springLoadedDelayMs,
-        shortcuts: shortcutOverrides,
-        terminal: {
-          preferredTerminalId,
-          customProfiles: customTerminalProfiles,
-          customCommand: customTerminalCommand.trim(),
-        },
+        ...draft,
+        terminal: { ...draft.terminal, customCommand: customTerminalCommand.trim() },
       });
       onClose();
+    } catch {
+      setSaveError(true);
     } finally {
       setSaving(false);
     }
@@ -378,13 +332,14 @@ export function SettingsModal({
   }, [terminalStatus, customTerminalProfiles, currentPlatform]);
 
   const terminalSelectOptions = useMemo(() => {
-    const autoDefaultItem = mergedTerminalEntries.find((item) => item.isSystemDefault);
+    const autoDefaultItem = mergedTerminalEntries.find((item) => item.profile.id === terminalStatus?.autoTerminalId);
     const opts: { value: string; label: string; description?: string }[] = [
       {
         value: 'auto',
-        label: t('settingsModal.terminalAutoOption'),
+        label: [t('settingsModal.terminalAutoOption'), autoDefaultItem?.profile.name].filter(Boolean).join(' · '),
         description: autoDefaultItem
-          ? t('settingsModal.terminalAutoDetectedHint', { name: autoDefaultItem.profile.name })
+          ? t(autoDefaultItem.isSystemDefault ? 'settingsModal.terminalAutoDetectedHint' : 'settingsModal.terminalFallbackHint',
+              { name: autoDefaultItem.profile.name })
           : t('settingsModal.terminalAutoNoneHint'),
       },
       {
@@ -405,7 +360,7 @@ export function SettingsModal({
       });
     }
     return opts;
-  }, [mergedTerminalEntries, customTerminalCommand, t]);
+  }, [mergedTerminalEntries, terminalStatus, customTerminalCommand, t]);
 
   const handleSaveProfileEditor = () => {
     if (!profileEditor) return;
@@ -430,28 +385,24 @@ export function SettingsModal({
       priority: 92,
     };
 
-    setCustomTerminalProfiles((prev) => {
-      const idx = prev.findIndex((p) => p.id === nextProfile.id);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = nextProfile;
-        return copy;
-      }
-      return [nextProfile, ...prev];
-    });
-    setPreferredTerminalId(nextProfile.id);
+    const profiles = [...customTerminalProfiles];
+    const index = profiles.findIndex(profile => profile.id === nextProfile.id);
+    if (index < 0) profiles.unshift(nextProfile);
+    else profiles[index] = nextProfile;
+    updateTerminal({ customProfiles: profiles, preferredTerminalId: nextProfile.id });
     setProfileEditor(null);
   };
 
   const handleDeleteCustomProfile = (id: string) => {
-    setCustomTerminalProfiles((prev) => prev.filter((p) => p.id !== id));
-    if (preferredTerminalId === id) {
-      setPreferredTerminalId('auto');
-    }
+    updateTerminal({
+      customProfiles: customTerminalProfiles.filter(profile => profile.id !== id),
+      preferredTerminalId: preferredTerminalId === id ? defaultPreferences.terminal.preferredTerminalId : preferredTerminalId,
+    });
   };
 
   const navItems: { id: SettingsSection; label: string; icon: typeof Palette }[] = [
     { id: 'general', label: t('settingsModal.navGeneral'), icon: Palette },
+    { id: 'downloads', label: t('settingsModal.downloads'), icon: Download },
     { id: 'behavior', label: t('settingsModal.navBehavior'), icon: FolderCog },
     { id: 'terminal', label: t('settingsModal.navTerminal'), icon: Terminal },
     { id: 'open-with', label: t('settingsModal.navOpenWith'), icon: FileCode2 },
@@ -459,13 +410,12 @@ export function SettingsModal({
     { id: 'advanced', label: t('settingsModal.navAdvanced'), icon: Wrench },
   ];
 
-  const springDelayValue = String(springLoadedDelayMs);
 
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) handleCancel();
+        if (e.target === e.currentTarget) onClose();
       }}
     >
       <div className="w-full max-w-[820px] h-[80vh] max-h-[680px] rounded-xl bg-white dark:bg-[#181C25] border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
@@ -479,8 +429,8 @@ export function SettingsModal({
           </div>
           <button
             type="button"
-            onClick={handleCancel}
-            className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+            onClick={onClose}
+            className="window-close p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X size={16} />
           </button>
@@ -489,13 +439,14 @@ export function SettingsModal({
         {/* Left Navigation + Right Content Body */}
         <div className="flex-1 min-h-0 flex overflow-hidden">
           {/* Left Category Sidebar */}
-          <nav className="w-[204px] shrink-0 border-r border-slate-200 dark:border-slate-800 bg-[#F5F7FA] dark:bg-[#13161E] p-2.5 space-y-1 overflow-y-auto select-none">
+          <nav className="w-[clamp(130px,24vw,204px)] shrink-0 border-r border-slate-200 dark:border-slate-800 bg-[#F5F7FA] dark:bg-[#13161E] p-2.5 space-y-1 overflow-y-auto select-none">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
               return (
                 <button
                   key={item.id}
+                  aria-current={active ? "page" : undefined}
                   type="button"
                   onClick={() => {
                     setRecordingAction(null);
@@ -518,233 +469,10 @@ export function SettingsModal({
           </nav>
 
           {/* Right Settings Scroll Area */}
-          <div className="flex-1 min-w-0 overflow-y-auto p-6 space-y-5 bg-white dark:bg-[#181C25]">
-            {section === 'general' && (
-              <>
-                <div className="pb-3 border-b border-slate-200 dark:border-slate-800">
-                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {t('settingsModal.generalHeading')}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {t('settingsModal.generalSubtitle')}
-                  </p>
-                </div>
-
-                {/* Theme Mode (Light / Dark / System) */}
-                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                      {t('settingsModal.themeTitle')}
-                    </div>
-                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.themeDesc')}
-                    </div>
-                  </div>
-                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 shrink-0">
-                    {(
-                      [
-                        { id: 'light' as ThemeMode, label: t('settingsModal.themeLight'), Icon: Sun },
-                        { id: 'dark' as ThemeMode, label: t('settingsModal.themeDark'), Icon: Moon },
-                        { id: 'system' as ThemeMode, label: t('settingsModal.themeSystem'), Icon: Monitor },
-                      ] as const
-                    ).map(({ id, label, Icon }) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => handleThemeChange(id)}
-                        className={`h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
-                          theme === id
-                            ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-slate-100 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        <Icon size={12.5} />
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Interface Language */}
-                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                      <Globe size={13.5} className="text-blue-600 dark:text-blue-400" />
-                      {t('settingsModal.languageSectionTitle')}
-                    </div>
-                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.languageSectionDesc')}
-                    </div>
-                  </div>
-                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 shrink-0">
-                    {locales.map((item) => (
-                      <button
-                        key={item.code}
-                        type="button"
-                        onClick={() => onChangeLocale(item.code)}
-                        className={`h-7 px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                          locale === item.code
-                            ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-slate-100 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* List Row Density */}
-                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                      {t('settingsModal.densityTitle')}
-                    </div>
-                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.densityDesc')}
-                    </div>
-                  </div>
-                  <CustomSelect<RowDensity>
-                    value={rowDensity}
-                    className="w-44 shrink-0"
-                    options={[
-                      { value: 'comfortable', label: t('settingsModal.densityComfortable') },
-                      { value: 'compact', label: t('settingsModal.densityCompact') },
-                    ]}
-                    onChange={setRowDensity}
-                  />
-                </div>
-
-                {/* Default View Mode */}
-                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                      {t('settingsModal.defaultViewTitle')}
-                    </div>
-                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.defaultViewDesc')}
-                    </div>
-                  </div>
-                  <CustomSelect<'list' | 'grid'>
-                    value={defaultViewMode}
-                    className="w-44 shrink-0"
-                    options={[
-                      { value: 'list', label: t('settingsModal.defaultViewList') },
-                      { value: 'grid', label: t('settingsModal.defaultViewGrid') },
-                    ]}
-                    onChange={setDefaultViewMode}
-                  />
-                </div>
-
-                {/* Default Show Hidden Files */}
-                <div className="flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                      {t('settingsModal.defaultHiddenTitle')}
-                    </div>
-                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.defaultHiddenDesc')}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={defaultShowHidden}
-                    onClick={() => setDefaultShowHidden((v) => !v)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                      defaultShowHidden ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                        defaultShowHidden ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
-              </>
-            )}
-
-            {section === 'behavior' && (
-              <>
-                <div className="pb-3 border-b border-slate-200 dark:border-slate-800">
-                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {t('settingsModal.behaviorHeading')}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {t('settingsModal.behaviorSubtitle')}
-                  </p>
-                </div>
-
-                {/* Spring-Loaded Folder Hover Delay */}
-                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                      {t('settingsModal.springDelayTitle')}
-                    </div>
-                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.springDelayDesc')}
-                    </div>
-                  </div>
-                  <CustomSelect
-                    value={springDelayValue}
-                    className="w-48 shrink-0"
-                    options={[
-                      { value: '0', label: t('settingsModal.springDelayOff') },
-                      { value: '500', label: t('settingsModal.springDelayFast') },
-                      { value: '800', label: t('settingsModal.springDelayNormal') },
-                      { value: '1200', label: t('settingsModal.springDelaySlow') },
-                    ]}
-                    onChange={(val) => setSpringLoadedDelayMs(Number(val))}
-                  />
-                </div>
-
-                {/* Default Transfer Conflict Policy */}
-                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                      {t('settingsModal.conflictPolicyTitle')}
-                    </div>
-                    <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.conflictPolicyDesc')}
-                    </div>
-                  </div>
-                  <CustomSelect<DefaultConflictPolicy>
-                    value={defaultConflictPolicy}
-                    className="w-48 shrink-0"
-                    options={[
-                      { value: 'ask', label: t('settingsModal.conflictAsk') },
-                      { value: 'overwrite', label: t('settingsModal.conflictOverwrite') },
-                      { value: 'skip', label: t('settingsModal.conflictSkip') },
-                      { value: 'rename', label: t('settingsModal.conflictRename') },
-                    ]}
-                    onChange={setDefaultConflictPolicy}
-                  />
-                </div>
-
-                {/* Hard Read-Only Safety Lock Info & Quick Link */}
-                <div className="rounded-lg border border-emerald-200/90 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20 p-4 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
-                      <Lock size={13.5} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      {t('settingsModal.safetyLockSectionTitle')}
-                    </div>
-                    <div className="text-[11.5px] text-emerald-800/80 dark:text-emerald-300/80 mt-1 leading-relaxed">
-                      {t('settingsModal.safetyLockSectionDesc')}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenSafetyStatus();
-                    }}
-                    className="h-8 px-3 rounded-md border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-[#171C24] text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {t('settingsModal.openSafetyStatusBtn')}
-                  </button>
-                </div>
-              </>
+          <div key={section} className="flex-1 min-w-0 overflow-y-auto p-6 space-y-5 bg-white dark:bg-[#181C25]">
+            {(section === 'general' || section === 'behavior' || section === 'downloads') && (
+              <PreferenceSections section={section} value={draft} update={update}
+                onOpenSafetyStatus={onOpenSafetyStatus} />
             )}
 
             {section === 'terminal' && (
@@ -754,9 +482,6 @@ export function SettingsModal({
                     <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                       {t('settingsModal.terminalHeading')}
                     </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.terminalSubtitle')}
-                    </p>
                   </div>
                   <button
                     type="button"
@@ -800,7 +525,7 @@ export function SettingsModal({
                       {t('settingsModal.terminalPreferredTitle')}
                     </div>
                     <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {t('settingsModal.terminalPreferredDesc')}
+                      {t(currentPlatform === 'darwin' ? 'settingsModal.terminalMacDesc' : 'settingsModal.terminalPreferredDesc')}
                     </div>
                   </div>
                   <CustomSelect
@@ -833,7 +558,7 @@ export function SettingsModal({
                   </p>
                   <input
                     value={customTerminalCommand}
-                    onChange={(e) => setCustomTerminalCommand(e.target.value)}
+                    onChange={(e) => updateTerminal({ customCommand: e.target.value })}
                     placeholder={t('settingsModal.terminalCustomCmdPlaceholder')}
                     className="w-full h-8 px-3 rounded-md bg-white dark:bg-[#141821] border border-slate-300/90 dark:border-slate-700/90 text-xs font-mono text-slate-900 dark:text-slate-100 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
                   />
@@ -890,7 +615,7 @@ export function SettingsModal({
                                 prev ? { ...prev, name: e.target.value } : null
                               )
                             }
-                            placeholder="e.g. Rio / Kitty Custom"
+                            placeholder={t('settingsModal.profilePlaceholder')}
                             className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#141821] border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
                           />
                         </div>
@@ -905,7 +630,7 @@ export function SettingsModal({
                                 prev ? { ...prev, executable: e.target.value } : null
                               )
                             }
-                            placeholder="e.g. kitty or /usr/bin/alacritty"
+                            placeholder={t('settingsModal.programPlaceholder')}
                             className="w-full h-8 px-2.5 rounded-md bg-white dark:bg-[#141821] border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
                           />
                         </div>
@@ -985,7 +710,7 @@ export function SettingsModal({
                             </span>
                             {isSystemDefault && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded font-medium bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
-                                {t('settingsModal.terminalBadgeDefault')}
+                                {t(currentPlatform === 'darwin' ? 'settingsModal.terminalMacBadge' : 'settingsModal.terminalBadgeDefault')}
                               </span>
                             )}
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
@@ -1055,10 +780,6 @@ export function SettingsModal({
                     ))}
                   </div>
 
-                  <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-[#FAFBFD] dark:bg-[#141720] px-3.5 py-2.5 flex items-start gap-2 text-[11.5px] text-slate-600 dark:text-slate-400">
-                    <ShieldCheck size={14} className="text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                    <span>{t('settingsModal.terminalSecurityNote')}</span>
-                  </div>
                 </div>
               </>
             )}
@@ -1069,9 +790,6 @@ export function SettingsModal({
                   <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {t('settingsModal.openWithHeading')}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {t('settingsModal.openWithSubtitle')}
-                  </p>
                 </div>
 
                 {/* Global fallback for text/code files */}
@@ -1091,7 +809,7 @@ export function SettingsModal({
                       { value: 'code', label: t('openModes.codeLabel') },
                       { value: 'editor', label: t('openModes.editorLabel') },
                     ]}
-                    onChange={setFallbackTextMode}
+                    onChange={fallbackTextMode => update({ fallbackTextMode })}
                   />
                 </div>
 
@@ -1144,7 +862,7 @@ export function SettingsModal({
                         menuMinWidth={220}
                         options={openModeSelectOptions}
                         onChange={(nextMode) =>
-                          setExtMap((prev) => ({ ...prev, [ext]: nextMode }))
+                          update({ extensionMap: { ...extMap, [ext]: nextMode } })
                         }
                       />
                       <button
@@ -1176,7 +894,7 @@ export function SettingsModal({
                     type="button"
                     onClick={() => {
                       setRecordingAction(null);
-                      setShortcutOverrides({});
+                      update({ shortcuts: {} });
                     }}
                     className="h-7 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 text-[11.5px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                   >
@@ -1266,9 +984,6 @@ export function SettingsModal({
                   <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {t('settingsModal.advancedHeading')}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {t('settingsModal.advancedSubtitle')}
-                  </p>
                 </div>
 
                 {/* Built-in Debug SFTP Server Visibility Toggle */}
@@ -1286,7 +1001,7 @@ export function SettingsModal({
                       type="button"
                       role="switch"
                       aria-checked={showSandboxServer}
-                      onClick={() => setShowSandboxServer((v) => !v)}
+                      onClick={() => update({ showSandboxServer: !showSandboxServer })}
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer mt-0.5 ${
                         showSandboxServer ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
                       }`}
@@ -1298,23 +1013,24 @@ export function SettingsModal({
                       />
                     </button>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-                    {t('settingsModal.sandboxToggleNote')}
-                  </div>
                 </div>
               </>
             )}
           </div>
         </div>
 
+        {saveError ? (
+          <p role="alert" className="px-5 py-2 text-xs text-red-600 dark:text-red-400">{t('settingsModal.saveError')}</p>
+        ) : resetPending && (
+          <p role="status" className="px-5 py-2 text-xs text-slate-600 dark:text-slate-300">{t('settingsModal.resetPending')}</p>
+        )}
+
         {/* Sticky Footer */}
         <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-[#FAFBFD] dark:bg-[#141720] flex items-center justify-between shrink-0">
           <button
             type="button"
-            onClick={async () => {
-              await onResetDefaults();
-              onClose();
-            }}
+            disabled={saving}
+            onClick={resetDraft}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
           >
             <RotateCcw size={12.5} />
@@ -1323,7 +1039,7 @@ export function SettingsModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handleCancel}
+              onClick={onClose}
               className="px-3.5 py-1.5 text-xs font-medium rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
             >
               {t('common.cancel')}

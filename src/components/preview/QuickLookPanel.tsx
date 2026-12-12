@@ -1,3 +1,4 @@
+import { useHostWindow } from '../common/NativeWindow';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
@@ -7,14 +8,15 @@ import {
   Maximize2,
   X,
 } from 'lucide-react';
-import { api } from '../api/client';
-import { useI18n } from '../i18n';
-import type { BackgroundMediaState, FileEntry, FileProperties, PreviewResponse } from '../shared/types';
-import { formatBytes, formatDateTime } from '../utils/format';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
+import type { BackgroundMediaState, FileEntry, FileProperties, PreviewResponse } from '../../shared/types';
+import { formatBytes, formatDateTime } from '../../utils/format';
 import { ImageViewer } from './ImageViewer';
 import { MediaPlayer } from './MediaPlayer';
 
 interface QuickLookPanelProps {
+  mediaVolume?: number;
   sessionId: string;
   entry: FileEntry;
   onClose: () => void;
@@ -25,15 +27,17 @@ interface QuickLookPanelProps {
 /**
  * Lightweight, non-blocking macOS-style Quick Look panel triggered by Spacebar.
  * - No full-screen dim backdrop: clicks outside auto-close, arrow keys continue navigating files/folders live.
- * - Auto-closes when window loses focus.
+ * - Browser overlays close on blur. Native windows stay open.
  */
 export const QuickLookPanel: React.FC<QuickLookPanelProps> = ({
   sessionId,
+  mediaVolume,
   entry,
   onClose,
   onOpenFull,
   onMinimizeMediaToBackground,
 }) => {
+  const window = useHostWindow();
   const { t } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(true);
@@ -45,6 +49,14 @@ export const QuickLookPanel: React.FC<QuickLookPanelProps> = ({
 
   // Auto-close on click outside (ignore clicks on file rows so selecting another item updates Quick Look smoothly!)
   useEffect(() => {
+    if (window !== globalThis.window) {
+      const onKey = (event: KeyboardEvent) => {
+        const space = event.key === ' ' && event.target === window.document.body;
+        if (event.key === 'Escape' || (space && !window.document.querySelector('audio, video'))) onClose();
+      };
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -66,7 +78,8 @@ export const QuickLookPanel: React.FC<QuickLookPanelProps> = ({
 
   // Fetch fast lightweight preview whenever entry changes
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setError(null);
     setPreview(null);
@@ -74,37 +87,37 @@ export const QuickLookPanel: React.FC<QuickLookPanelProps> = ({
 
     if (isDir) {
       api
-        .getProperties(sessionId, entry.path, false)
+        .getProperties(sessionId, entry.path, false, signal)
         .then((res) => {
-          if (!cancelled) setFolderProps(res);
+          if (!signal.aborted) setFolderProps(res);
         })
         .catch((err) => {
-          if (!cancelled) setError(err instanceof Error ? err.message : t('quickLook.loadFailed'));
+          if (!signal.aborted) setError(err instanceof Error ? err.message : t('quickLook.loadFailed'));
         })
         .finally(() => {
-          if (!cancelled) setLoading(false);
+          if (!signal.aborted) setLoading(false);
         });
       return () => {
-        cancelled = true;
+        controller.abort();
       };
     }
 
     api
-      .previewFile(sessionId, entry.path, 'auto', false)
+      .previewFile(sessionId, entry.path, 'auto', false, signal)
       .then((res) => {
-        if (!cancelled) setPreview(res);
+        if (!signal.aborted) setPreview(res);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : t('quickLook.loadFailed'));
+        if (!signal.aborted) setError(err instanceof Error ? err.message : t('quickLook.loadFailed'));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [sessionId, entry.path, isDir, t]);
+  }, [sessionId, entry.path, isDir]);
 
   return (
     <div
@@ -139,7 +152,7 @@ export const QuickLookPanel: React.FC<QuickLookPanelProps> = ({
             type="button"
             onClick={onClose}
             title={t('common.close')}
-            className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+            className="window-close p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -199,15 +212,16 @@ export const QuickLookPanel: React.FC<QuickLookPanelProps> = ({
           />
         ) : (preview.kind === 'audio' || preview.kind === 'video') && preview.streamUrl ? (
           <MediaPlayer
+            initialState={{ volume: mediaVolume }}
             sessionId={sessionId}
             entry={entry}
             kind={preview.kind}
             streamUrl={preview.streamUrl}
             compact
-            onMinimizeToBackground={(state) => {
+            onMinimizeToBackground={onMinimizeMediaToBackground && ((state) => {
               onMinimizeMediaToBackground?.(state);
               onClose();
-            }}
+            })}
           />
         ) : preview.kind === 'pdf' && preview.streamUrl ? (
           <iframe src={preview.streamUrl} title={entry.name} className="w-full h-full border-0 bg-slate-100" />

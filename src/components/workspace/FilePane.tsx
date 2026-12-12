@@ -11,9 +11,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, extractDroppedFiles } from '../api/client';
-import { useI18n } from '../i18n';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { api, extractDroppedFiles } from '../../api/client';
+import { useI18n } from '../../i18n';
 import type {
   FileEntry,
   OpenMode,
@@ -23,7 +23,7 @@ import type {
   SearchResultEntry,
   SessionInfo,
   ShortcutActionId,
-} from '../shared/types';
+} from '../../shared/types';
 import {
   describeFileKind,
   formatBytes,
@@ -32,9 +32,9 @@ import {
   getParentPath,
   sortEntries,
   type SortField,
-} from '../utils/format';
-import { formatShortcutDisplay } from '../utils/shortcuts';
-import { ContextMenu, type ContextMenuItem } from './ContextMenu';
+} from '../../utils/format';
+import { formatShortcutDisplay } from '../../utils/shortcuts';
+import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu';
 import { FileIcon } from './FileIcon';
 import { PaneToolbar } from './PaneToolbar';
 import type { WorkspaceTab } from './TabBar';
@@ -73,6 +73,7 @@ interface FilePaneProps {
   selectedPaths: string[];
   cutPaths: string[];
   hasClipboard: boolean;
+  foldersFirst: boolean;
   rowDensity: RowDensity;
   springLoadedDelayMs: number;
   shortcuts: Record<ShortcutActionId, string>;
@@ -128,6 +129,7 @@ export function FilePane({
   selectedPaths,
   cutPaths,
   hasClipboard,
+  foldersFirst,
   rowDensity,
   springLoadedDelayMs,
   shortcuts,
@@ -447,10 +449,10 @@ export function FilePane({
       }
       return true;
     });
-    return sortEntries(filtered, tab.sortField, tab.sortDirection, true, t);
-  }, [entries, searchResults, tab.showHidden, tab.searchQuery, tab.sortField, tab.sortDirection, t]);
+    return sortEntries(filtered, tab.sortField, tab.sortDirection, foldersFirst, t);
+  }, [entries, searchResults, tab.showHidden, tab.searchQuery, tab.sortField, tab.sortDirection, foldersFirst, t]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     visibleEntriesRef.current = visibleEntries;
     onEntriesChange?.(visibleEntries);
   }, [visibleEntries, onEntriesChange]);
@@ -468,12 +470,15 @@ export function FilePane({
           container.scrollTop = itemTop;
         } else if (itemBottom > container.scrollTop + container.clientHeight) {
           container.scrollTop = itemBottom - container.clientHeight;
+        } else {
+          return;
         }
+        setScrollTop(container.scrollTop);
       } else {
         const nodes = container.querySelectorAll<HTMLElement>('[data-entry-path]');
         for (const node of nodes) {
           if (node.dataset.entryPath === targetPath) {
-            node.scrollIntoView({ block: 'nearest' });
+            node.scrollIntoView({ block: 'nearest', behavior: 'instant' });
             break;
           }
         }
@@ -483,7 +488,7 @@ export function FilePane({
   );
 
   // Scroll newly focused item into view when keyboard selection changes
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isFocused || selectedPaths.length === 0) return;
     const focusPath = focusRef.current || selectedPaths[selectedPaths.length - 1];
     if (focusPath) {
@@ -1372,6 +1377,7 @@ export function FilePane({
       />
 
       <PaneToolbar
+        shortcuts={shortcuts}
         paneId={paneId}
         sessionId={tab.sessionId}
         session={session}
@@ -1571,6 +1577,7 @@ export function FilePane({
       {/* Main File Canvas with Drag & Drop + Marquee Selection */}
       <div
         ref={scrollContainerRef}
+        data-file-pane={paneId}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         onMouseDown={handleCanvasMouseDown}
         onClick={() => {
@@ -1780,7 +1787,7 @@ export function FilePane({
                   style={{ height: rowHeight }}
                   className={`px-3 grid grid-cols-[minmax(200px,1fr)_96px_142px_102px_104px] items-center ${
                     rowDensity === 'compact' ? 'text-[12.5px]' : 'text-[13px]'
-                  } border-b border-slate-100 dark:border-slate-800/50 transition-colors cursor-default ${
+                  } border-b border-slate-100 dark:border-slate-800/50 cursor-default ${
                     isFolderDropTarget
                       ? isSpringing
                         ? 'bg-blue-100 dark:bg-blue-900/60 ring-2 ring-inset ring-blue-500'
@@ -1931,7 +1938,7 @@ export function FilePane({
                   onClick={(e) => handleItemClick(entry, idx, e)}
                   onDoubleClick={() => !isRenaming && handleItemDoubleClick(entry)}
                   onContextMenu={(e) => handleContextMenu(e, entry)}
-                  className={`relative flex flex-col items-center p-2.5 rounded-lg text-center transition-colors cursor-default ${
+                  className={`relative flex flex-col items-center p-2.5 rounded-lg text-center cursor-default ${
                     dragOverFolderPath === entry.path
                       ? isSpringing
                         ? 'bg-blue-100 dark:bg-blue-900/60 ring-2 ring-blue-500 animate-pulse'

@@ -15,14 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../api/client';
-import { useI18n } from '../i18n';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
 import type {
   ArchiveEntry,
   ArchiveEntryPreviewResponse,
   ArchiveListResponse,
-} from '../shared/types';
-import { formatBytes, formatDateTime } from '../utils/format';
+} from '../../shared/types';
+import { formatBytes, formatDateTime } from '../../utils/format';
 import { CodeViewer } from './CodeViewer';
 import { ImageViewer } from './ImageViewer';
 import { MarkdownRenderer } from './MarkdownRenderer';

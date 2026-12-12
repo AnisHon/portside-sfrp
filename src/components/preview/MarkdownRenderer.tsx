@@ -4,7 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import { useI18n } from '../i18n';
+import { useI18n } from '../../i18n';
 import { CodeViewer } from './CodeViewer';
 
 function MermaidDiagram({ code, darkMode }: { code: string; darkMode: boolean }) {

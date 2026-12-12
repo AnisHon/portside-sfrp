@@ -1,3 +1,5 @@
+import { defaultPreferences } from '../../shared/preferences';
+import { useHostWindow } from '../common/NativeWindow';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Disc3,
@@ -14,10 +16,10 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { api } from '../api/client';
-import { useI18n } from '../i18n';
-import type { BackgroundMediaState, FileEntry, MediaMetadata } from '../shared/types';
-import { formatBytes } from '../utils/format';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
+import type { BackgroundMediaState, FileEntry, MediaMetadata } from '../../shared/types';
+import { formatBytes } from '../../utils/format';
 
 export interface MediaPlaybackSnapshot {
   currentTime: number;
@@ -66,6 +68,8 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
   onToggleModalFullscreen,
   isModalFullscreen = false,
 }) => {
+  const window = useHostWindow();
+  const document = window.document;
   const { t } = useI18n();
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -76,7 +80,7 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
   const [duration, setDuration] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(initialState?.playbackRate ?? 1);
-  const [volume, setVolume] = useState(initialState?.volume ?? 0.85);
+  const [volume, setVolume] = useState(initialState?.volume ?? defaultPreferences.mediaVolume);
   const [muted, setMuted] = useState(Boolean(initialState?.muted));
   const [loop, setLoop] = useState(Boolean(initialState?.loop));
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
@@ -94,20 +98,32 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
       setMeta(initialState.metadata);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setMeta(null);
     api
-      .getMediaMetadata(sessionId, entry.path)
+      .getMediaMetadata(sessionId, entry.path, controller.signal)
       .then((res) => {
-        if (!cancelled) setMeta(res);
+        if (!controller.signal.aborted) setMeta(res);
       })
       .catch(() => {
         // Ignore metadata errors
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [sessionId, entry.path, initialState?.metadata]);
+
+  // Closing a preview must release the range request even if a detached
+  // media element is still referenced by the browser (e.g. picture-in-picture).
+  useEffect(() => {
+    const element = mediaRef.current;
+    return () => {
+      if (!element) return;
+      element.pause();
+      element.removeAttribute('src');
+      element.load();
+    };
+  }, [kind]);
 
   // Reset initial-apply flag on new source
   useEffect(() => {
@@ -135,6 +151,18 @@ export const MediaPlayer: React.FC<MediaPlayerProps> = ({
       el.pause();
     }
   }, []);
+
+  useEffect(() => {
+    if (window === globalThis.window) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== ' ' || event.repeat || event.defaultPrevented) return;
+      if (event.target !== document.body) return;
+      event.preventDefault();
+      togglePlay();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [window, document, togglePlay]);
 
   const seekBy = useCallback((delta: number) => {
     const el = mediaRef.current;

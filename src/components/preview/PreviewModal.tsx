@@ -1,3 +1,4 @@
+import { useHostWindow } from '../common/NativeWindow';
 import {
   AlertTriangle,
   Binary,
@@ -12,8 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../api/client';
-import { useI18n } from '../i18n';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
 import type {
   BackgroundMediaState,
   FileEntry,
@@ -21,11 +22,11 @@ import type {
   OpenMode,
   PreviewResponse,
   SafetyPrepareRequest,
-} from '../shared/types';
-import { formatBytes, formatDateTime, getOpenModeOptions } from '../utils/format';
+} from '../../shared/types';
+import { formatBytes, formatDateTime, getOpenModeOptions } from '../../utils/format';
 import { ArchiveViewer } from './ArchiveViewer';
 import { CodeViewer } from './CodeViewer';
-import { CustomSelect } from './CustomSelect';
+import { CustomSelect } from '../common/CustomSelect';
 import { ImageViewer } from './ImageViewer';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MediaPlayer, type MediaPlaybackSnapshot } from './MediaPlayer';
@@ -65,6 +66,8 @@ export function PreviewModal({
   onNotify,
   onRequestWriteAuth,
 }: PreviewModalProps) {
+  const window = useHostWindow();
+  const document = window.document;
   const { t } = useI18n();
   const [activeMode, setActiveMode] = useState<OpenMode>(initialMode);
   const [confirmed, setConfirmed] = useState(false);
@@ -78,6 +81,7 @@ export function PreviewModal({
   const modalBoxRef = useRef<HTMLDivElement>(null);
 
   const loadingMoreRef = useRef(false);
+  const requestRef = useRef<AbortController | null>(null);
   const previewSeqRef = useRef(0);
 
   useEffect(() => {
@@ -86,13 +90,15 @@ export function PreviewModal({
   }, [initialMode, entry.path]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    requestRef.current = controller;
     const seq = ++previewSeqRef.current;
     loadingMoreRef.current = false;
     setLoading(true);
     setLoadingMore(false);
     setError(null);
     api
-      .previewFile(sessionId, entry.path, activeMode, confirmed)
+      .previewFile(sessionId, entry.path, activeMode, confirmed, controller.signal)
       .then((res) => {
         if (seq !== previewSeqRef.current) return;
         setData(res);
@@ -105,7 +111,12 @@ export function PreviewModal({
       .finally(() => {
         if (seq === previewSeqRef.current) setLoading(false);
       });
-  }, [sessionId, entry.path, activeMode, confirmed, t]);
+    return () => {
+      previewSeqRef.current++;
+      controller.abort();
+    };
+    // Changing UI language must not discard a draft or restart a stream.
+  }, [sessionId, entry.path, activeMode, confirmed]);
 
   const loadNextChunk = useCallback(async () => {
     if (!data || !data.hasMore || data.nextOffset === undefined) return;
@@ -122,7 +133,8 @@ export function PreviewModal({
         entry.path,
         chunkMode,
         data.nextOffset,
-        data.chunkSize
+        data.chunkSize,
+        requestRef.current?.signal
       );
       if (seq !== previewSeqRef.current) return;
       setData((prev) => {
@@ -200,7 +212,7 @@ export function PreviewModal({
       const target = e.target as HTMLElement | null;
       const inEditable = target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.tagName === 'SELECT');
       if (e.key === 'Escape') onClose();
-      if (e.key === ' ' && !inEditable) {
+      if (e.key === ' ' && !inEditable && window === globalThis.window) {
         e.preventDefault();
         onClose();
       }
@@ -417,7 +429,7 @@ export function PreviewModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="window-close p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               <X size={16} />
             </button>
@@ -567,7 +579,7 @@ export function PreviewModal({
                 entry={entry}
                 kind={data.kind === 'audio' ? 'audio' : 'video'}
                 streamUrl={data.streamUrl}
-                initialState={initialMediaState}
+                initialState={initialMediaState ?? { volume: preferences.mediaVolume }}
                 isModalFullscreen={isFullscreen}
                 onToggleModalFullscreen={toggleFullscreen}
                 onMinimizeToBackground={

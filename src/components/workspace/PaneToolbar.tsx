@@ -1,3 +1,5 @@
+import { formatShortcutDisplay } from '../../utils/shortcuts';
+import type { ShortcutActionId } from '../../shared/types';
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,12 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../api/client';
-import { useI18n } from '../i18n';
-import type { DirectorySuggestion, SessionInfo } from '../shared/types';
-import { splitBreadcrumbs } from '../utils/format';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
+import type { DirectorySuggestion, SessionInfo } from '../../shared/types';
+import { splitBreadcrumbs } from '../../utils/format';
 
 interface PaneToolbarProps {
+  shortcuts: Record<ShortcutActionId, string>;
   paneId: string;
   sessionId: string;
   session: SessionInfo | undefined;
@@ -76,6 +79,7 @@ function splitPathForCompletion(raw: string): { parentDir: string; prefix: strin
 }
 
 export function PaneToolbar({
+  shortcuts,
   sessionId,
   session,
   currentPath,
@@ -107,6 +111,8 @@ export function PaneToolbar({
   onUploadFolderClick,
 }: PaneToolbarProps) {
   const { t } = useI18n();
+  const hint = (label: string, action: ShortcutActionId) =>
+    `${label} (${formatShortcutDisplay(shortcuts[action])})`;
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(currentPath);
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
@@ -294,7 +300,7 @@ export function PaneToolbar({
           type="button"
           disabled={!canGoBack}
           onClick={onGoBack}
-          title={t('toolbar.back')}
+          title={hint(t('toolbar.back'), 'goBack')}
           className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
         >
           <ArrowLeft size={14} />
@@ -303,7 +309,7 @@ export function PaneToolbar({
           type="button"
           disabled={!canGoForward}
           onClick={onGoForward}
-          title={t('toolbar.forward')}
+          title={hint(t('toolbar.forward'), 'goForward')}
           className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
         >
           <ArrowRight size={14} />
@@ -312,7 +318,7 @@ export function PaneToolbar({
           type="button"
           disabled={currentPath === '/'}
           onClick={onGoUp}
-          title={t('toolbar.up')}
+          title={hint(t('toolbar.up'), 'goUp')}
           className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
         >
           <ArrowUp size={14} />
@@ -320,7 +326,7 @@ export function PaneToolbar({
         <button
           type="button"
           onClick={onRefresh}
-          title={t('toolbar.refresh')}
+          title={hint(t('toolbar.refresh'), 'refresh')}
           className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 cursor-pointer"
         >
           <RefreshCw size={13.5} className={loading ? 'animate-spin text-blue-600 dark:text-blue-400' : ''} />
@@ -383,7 +389,7 @@ export function PaneToolbar({
                   }
                 }}
                 className="w-full text-[12.5px] font-mono bg-transparent text-slate-900 dark:text-slate-100 outline-none"
-                placeholder="/path/to/directory"
+                placeholder={t('toolbar.pathPlaceholder')}
               />
               {loadingSuggestions && (
                 <Loader2 size={12} className="animate-spin text-slate-400 shrink-0 ml-1" />
@@ -442,7 +448,7 @@ export function PaneToolbar({
                 pathInputRef.current?.select();
               }, 0);
             }}
-            title={t('toolbar.editPathTooltip')}
+            title={hint(t('toolbar.editPathTooltip'), 'focusPath')}
             className="flex-1 flex items-center gap-0.5 overflow-x-auto text-[12.5px] cursor-text min-w-0"
           >
             <span className="text-[11.5px] text-slate-400 dark:text-slate-500 mr-1.5 whitespace-nowrap shrink-0">
@@ -624,7 +630,7 @@ export function PaneToolbar({
         <button
           type="button"
           onClick={onNewFolder}
-          title={t('toolbar.newFolder')}
+          title={hint(t('toolbar.newFolder'), 'newFolder')}
           className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 cursor-pointer"
         >
           <FolderPlus size={14.5} />
@@ -640,7 +646,7 @@ export function PaneToolbar({
         <button
           type="button"
           onClick={onOpenInTerminal}
-          title={t('toolbar.openInTerminal')}
+          title={hint(t('toolbar.openInTerminal'), 'openInTerminal')}
           className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 cursor-pointer"
         >
           <Terminal size={14} />
@@ -686,7 +692,7 @@ export function PaneToolbar({
         <button
           type="button"
           onClick={onToggleHidden}
-          title={showHidden ? t('toolbar.hideDotfiles') : t('toolbar.showDotfiles')}
+          title={showHidden ? hint(t('toolbar.hideDotfiles'), 'toggleHidden') : hint(t('toolbar.showDotfiles'), 'toggleHidden')}
           className={`h-7 w-7 inline-flex items-center justify-center rounded-md transition-colors cursor-pointer ${
             showHidden
               ? 'bg-slate-200 dark:bg-slate-700/80 text-slate-900 dark:text-slate-100'

@@ -1,19 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { translator } from './i18n/messages';
+import { defaultPreferences } from './shared/preferences';
+import { NativeWindow } from './components/common/NativeWindow';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
-import { BackgroundMediaDock } from './components/BackgroundMediaDock';
-import { ConnectionModal } from './components/ConnectionModal';
-import { FilePane, type InternalDragPayload } from './components/FilePane';
-import { HostKeyModal } from './components/HostKeyModal';
-import type { MediaPlaybackSnapshot } from './components/MediaPlayer';
-import { PreviewModal } from './components/PreviewModal';
-import { PropertiesModal } from './components/PropertiesModal';
-import { QuickLookPanel } from './components/QuickLookPanel';
-import { SettingsModal, type SettingsSection } from './components/SettingsModal';
-import { NamePromptModal } from './components/ShortcutsModal';
-import { Sidebar } from './components/Sidebar';
-import { TabBar, type WorkspaceTab } from './components/TabBar';
-import { TransferDrawer } from './components/TransferDrawer';
-import { SafetyStatusModal, WriteAuthModal } from './components/WriteAuthModal';
+import { BackgroundMediaDock } from './components/preview/BackgroundMediaDock';
+import { ConnectionModal } from './components/connections/ConnectionModal';
+import { FilePane, type InternalDragPayload } from './components/workspace/FilePane';
+import { HostKeyModal } from './components/connections/HostKeyModal';
+import type { MediaPlaybackSnapshot } from './components/preview/MediaPlayer';
+import { PropertiesModal } from './components/workspace/PropertiesModal';
+import { QuickLookPanel } from './components/preview/QuickLookPanel';
+import type { SettingsSection } from './components/settings/SettingsModal';
+import { NamePromptModal } from './components/workspace/NamePromptModal';
+import { Sidebar } from './components/workspace/Sidebar';
+import { TabBar, type WorkspaceTab } from './components/workspace/TabBar';
+import { TransferDrawer } from './components/workspace/TransferDrawer';
+import { SafetyStatusModal, WriteAuthModal } from './components/safety/WriteAuthModal';
 import { useI18n } from './i18n';
 import type {
   BackgroundMediaState,
@@ -23,7 +25,6 @@ import type {
   FileEntry,
   FileOpenPreferences,
   HostKeyChallenge,
-  LocaleCode,
   OpenMode,
   SafetyPrepareRequest,
   SafetyStatusResponse,
@@ -38,6 +39,13 @@ import type {
 import { getParentPath, resolveEffectiveOpenMode } from './utils/format';
 import { getEffectiveShortcuts, matchesShortcut } from './utils/shortcuts';
 
+const PreviewModal = lazy(async () => ({
+  default: (await import('./components/preview/PreviewModal')).PreviewModal,
+}));
+const SettingsModal = lazy(async () => ({
+  default: (await import('./components/settings/SettingsModal')).SettingsModal,
+}));
+
 interface ClipboardData {
   mode: 'copy' | 'cut';
   sessionId: string;
@@ -49,59 +57,6 @@ interface ToastMessage {
   text: string;
   tone: 'info' | 'error';
 }
-
-const DEFAULT_PREFERENCES_FALLBACK: FileOpenPreferences = {
-  extensionMap: {
-    md: 'markdown',
-    markdown: 'markdown',
-    mdx: 'markdown',
-    ts: 'code',
-    tsx: 'code',
-    js: 'code',
-    jsx: 'code',
-    py: 'code',
-    go: 'code',
-    rs: 'code',
-    sh: 'code',
-    json: 'code',
-    yaml: 'code',
-    yml: 'code',
-    conf: 'code',
-    env: 'editor',
-    txt: 'editor',
-    log: 'code',
-    svg: 'image',
-    png: 'image',
-    jpg: 'image',
-    pdf: 'pdf',
-    mp4: 'media',
-    mp3: 'media',
-    zip: 'archive',
-    jar: 'archive',
-    whl: 'archive',
-    tar: 'archive',
-    tgz: 'archive',
-    gz: 'archive',
-    bz2: 'archive',
-    xz: 'archive',
-    '7z': 'archive',
-    rar: 'archive',
-  },
-  fallbackTextMode: 'code',
-  theme: 'system',
-  showSandboxServer: false,
-  rowDensity: 'comfortable',
-  defaultViewMode: 'list',
-  defaultShowHidden: false,
-  defaultConflictPolicy: 'ask',
-  springLoadedDelayMs: 800,
-  shortcuts: {},
-  terminal: {
-    preferredTerminalId: 'auto',
-    customProfiles: [],
-    customCommand: '',
-  },
-};
 
 function normalizePath(p: string): string {
   if (!p) return '/';
@@ -120,7 +75,7 @@ function makeTab(
     path: initialPath,
     history: [initialPath],
     historyIndex: 0,
-    viewMode: defaults?.viewMode ?? 'list',
+    viewMode: defaults?.viewMode ?? defaultPreferences.defaultViewMode,
     showHidden: Boolean(defaults?.showHidden),
     sortField: 'name',
     sortDirection: 'asc',
@@ -179,12 +134,15 @@ export default function App() {
     challenge: HostKeyChallenge;
     busy: boolean;
   } | null>(null);
-  const [previewTarget, setPreviewTarget] = useState<{
+  const [previews, setPreviews] = useState<Array<{
+    id: string;
+    focus: number;
     sessionId: string;
     entry: FileEntry;
     mode: OpenMode;
     initialMediaState?: Partial<MediaPlaybackSnapshot> | null;
-  } | null>(null);
+  }>>([]);
+  const previewBlocking = !window.portsideDesktop && previews.length > 0;
   const [quickLookTarget, setQuickLookTarget] = useState<{
     sessionId: string;
     entry: FileEntry;
@@ -200,7 +158,7 @@ export default function App() {
     } catch {
       // Ignore
     }
-    return { ...DEFAULT_PREFERENCES_FALLBACK, theme: initialTheme };
+    return { ...defaultPreferences, theme: initialTheme };
   });
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean;
@@ -220,6 +178,7 @@ export default function App() {
   // Hard Read-Only Safety Lock State & Scoped Temporary Authorization Modal
   const [safetyStatus, setSafetyStatus] = useState<SafetyStatusResponse | null>(null);
   const [safetyStatusOpen, setSafetyStatusOpen] = useState(false);
+  const authorizationPending = useRef(false);
   const [writeAuthDialog, setWriteAuthDialog] = useState<{
     request: SafetyPrepareRequest;
     resolve: (token: string | null) => void;
@@ -243,7 +202,7 @@ export default function App() {
     return () => mql.removeEventListener('change', onChange);
   }, []);
 
-  const effectiveThemeMode: ThemeMode = themePreview ?? preferences.theme ?? 'system';
+  const effectiveThemeMode: ThemeMode = themePreview ?? preferences.theme ?? defaultPreferences.theme;
   const darkMode =
     effectiveThemeMode === 'dark' || (effectiveThemeMode === 'system' && systemPrefersDark);
 
@@ -253,7 +212,7 @@ export default function App() {
     if (darkMode) root.classList.add('dark');
     else root.classList.remove('dark');
     try {
-      localStorage.setItem('portside-theme', preferences.theme ?? 'system');
+      localStorage.setItem('portside-theme', preferences.theme ?? defaultPreferences.theme);
     } catch {
       // Ignore storage failures
     }
@@ -264,9 +223,8 @@ export default function App() {
     [preferences.shortcuts]
   );
 
-  const rowDensity = preferences.rowDensity ?? 'comfortable';
-  const springLoadedDelayMs =
-    typeof preferences.springLoadedDelayMs === 'number' ? preferences.springLoadedDelayMs : 800;
+  const rowDensity = preferences.rowDensity ?? defaultPreferences.rowDensity;
+  const springLoadedDelayMs = preferences.springLoadedDelayMs ?? defaultPreferences.springLoadedDelayMs;
   const showSandboxServer = Boolean(preferences.showSandboxServer);
   const resolvedDefaultConflict: ConflictAction | undefined =
     preferences.defaultConflictPolicy && preferences.defaultConflictPolicy !== 'ask'
@@ -290,8 +248,17 @@ export default function App() {
 
   const requestWriteAuthorization = useCallback(
     (request: SafetyPrepareRequest): Promise<string | null> => {
+      // Independent preview windows can request a write concurrently.
+      if (authorizationPending.current) return Promise.resolve(null);
+      authorizationPending.current = true;
       return new Promise((resolve) => {
-        setWriteAuthDialog({ request, resolve });
+        setWriteAuthDialog({
+          request,
+          resolve: token => {
+            authorizationPending.current = false;
+            resolve(token);
+          },
+        });
       });
     },
     []
@@ -336,10 +303,12 @@ export default function App() {
     refreshMetadata()
       .then(({ sys, prefs }) => {
         const defaults = {
-          viewMode: prefs?.defaultViewMode ?? 'list',
+          viewMode: prefs?.defaultViewMode ?? defaultPreferences.defaultViewMode,
           showHidden: Boolean(prefs?.defaultShowHidden),
         };
         const initial = makeTab('local', sys.homedir, defaults);
+        setSplitEnabled(prefs?.startSplit ?? defaultPreferences.startSplit);
+        setTransfersExpanded(prefs?.expandTransfers ?? defaultPreferences.expandTransfers);
         setTabs([initial]);
         setActiveTabId(initial.id);
         setSecondaryTab(makeTab('local', sys.homedir, defaults));
@@ -515,10 +484,14 @@ export default function App() {
     []
   );
 
+  const expandQueue = useCallback(() => {
+    if (preferences.expandTransfers ?? defaultPreferences.expandTransfers) setTransfersExpanded(true);
+  }, [preferences.expandTransfers]);
+
   const handleSearchStarted = useCallback((job: SearchJob) => {
-    setTransfersExpanded(true);
+    expandQueue();
     setSearchJobs((prev) => (prev.some((j) => j.id === job.id) ? prev : [job, ...prev]));
-  }, []);
+  }, [expandQueue]);
 
   const handleCancelSearch = useCallback((id: string) => {
     void api.cancelSearch(id).catch(() => {});
@@ -842,6 +815,9 @@ export default function App() {
 
   const handleDisconnectSession = async (sessionId: string) => {
     await api.disconnectSession(sessionId);
+    setPreviews(current => current.filter(item => item.sessionId !== sessionId));
+    setQuickLookTarget(current => current?.sessionId === sessionId ? null : current);
+    setBackgroundMedia(current => current?.sessionId === sessionId ? null : current);
     const sessList = await api.listSessions();
     setSessions(sessList);
     const localHome = systemInfo?.homedir || '/';
@@ -882,7 +858,7 @@ export default function App() {
       });
       if (!token) return;
       try {
-        setTransfersExpanded(true);
+        expandQueue();
         await api.uploadFiles({
           targetSessionId,
           targetDir,
@@ -897,7 +873,7 @@ export default function App() {
         refreshSafetyStatus();
       }
     },
-    [notify, requestWriteAuthorization, refreshSafetyStatus, resolvedDefaultConflict, t]
+    [notify, requestWriteAuthorization, refreshSafetyStatus, resolvedDefaultConflict, expandQueue, t]
   );
 
   const triggerCopyOrMove = useCallback(
@@ -932,7 +908,7 @@ export default function App() {
       });
       if (!token) return;
       try {
-        setTransfersExpanded(true);
+        expandQueue();
         await api.startCopyOrMove({
           sourceSessionId,
           sourcePaths: filteredPaths,
@@ -948,7 +924,7 @@ export default function App() {
         refreshSafetyStatus();
       }
     },
-    [notify, requestWriteAuthorization, refreshSafetyStatus, resolvedDefaultConflict, t]
+    [notify, requestWriteAuthorization, refreshSafetyStatus, resolvedDefaultConflict, expandQueue, t]
   );
 
   const handlePasteIntoPane = useCallback(
@@ -981,7 +957,7 @@ export default function App() {
       });
       if (!token) return;
       try {
-        setTransfersExpanded(true);
+        expandQueue();
         await api.startCopyOrMove({
           sourceSessionId: clipboard.sessionId,
           sourcePaths: filteredPaths,
@@ -1007,6 +983,7 @@ export default function App() {
       requestWriteAuthorization,
       refreshSafetyStatus,
       resolvedDefaultConflict,
+      expandQueue,
       notify,
       t,
     ]
@@ -1137,13 +1114,13 @@ export default function App() {
   const handleDownload = useCallback(
     async (sessionId: string, entries: FileEntry[]) => {
       try {
-        setTransfersExpanded(true);
+        expandQueue();
         await api.downloadEntries(sessionId, entries);
       } catch (err) {
         notify(err instanceof Error ? err.message : t('toast.downloadFailed'), 'error');
       }
     },
-    [notify, t]
+    [notify, t, expandQueue]
   );
 
   const openFileEntry = useCallback(
@@ -1162,7 +1139,13 @@ export default function App() {
         return;
       }
       setQuickLookTarget(null);
-      setPreviewTarget({ sessionId, entry, mode, initialMediaState: initialMediaState ?? null });
+      const id = JSON.stringify([sessionId, entry.path]);
+      const target = { id, sessionId, entry, mode, initialMediaState, focus: 0 };
+      setPreviews(current => {
+        if (!window.portsideDesktop) return [target];
+        if (!current.some(item => item.id === id)) return [...current, target];
+        return current.map(item => item.id === id ? { ...item, focus: item.focus + 1 } : item);
+      });
     },
     [preferences, handleDownload]
   );
@@ -1242,7 +1225,7 @@ export default function App() {
         inInput ||
         connectionModal.open ||
         hostKeyChallenge ||
-        previewTarget ||
+        previewBlocking ||
         propertiesTarget ||
         namePrompt ||
         writeAuthDialog ||
@@ -1262,7 +1245,10 @@ export default function App() {
         focusedPane === 'secondary' && splitEnabled ? secondaryFocusRef : primaryFocusRef;
       const setSel =
         focusedPane === 'secondary' && splitEnabled ? setSelectedSecondary : setSelectedPrimary;
-      const selectedEntries = paneEntries.filter((item) => focusedSelectedPaths.includes(item.path));
+      const verticalMove = (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+        !e.altKey && !e.metaKey && !e.ctrlKey && paneEntries.length > 0;
+      const selectedPaths = verticalMove ? null : new Set(focusedSelectedPaths);
+      const selectedEntries = selectedPaths ? paneEntries.filter((item) => selectedPaths.has(item.path)) : [];
 
       // Escape dismisses lightweight Quick Look
       if (e.key === 'Escape' && quickLookTarget) {
@@ -1334,7 +1320,9 @@ export default function App() {
           let step = 1;
           if (isGrid && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
             // Measure actual column count in grid view
-            const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-entry-path]'));
+            const nodes = Array.from(document.querySelectorAll<HTMLElement>(
+              `[data-file-pane="${focusedPane}"] [data-entry-path]`
+            ));
             if (nodes.length >= 2) {
               const firstTop = nodes[0].getBoundingClientRect().top;
               let cols = 1;
@@ -1457,7 +1445,13 @@ export default function App() {
           const focusPath = focusRef.current || selectedEntries[0].path;
           const targetEntry =
             selectedEntries.find((item) => item.path === focusPath) || selectedEntries[0];
-          setQuickLookTarget({ sessionId: focusedTab.sessionId, entry: targetEntry });
+          // Desktop media needs a persistent player independent of selection changes.
+          if (window.portsideDesktop && targetEntry.kind !== 'directory' &&
+              resolveEffectiveOpenMode(targetEntry, preferences) === 'media') {
+            openFileEntry(focusedTab.sessionId, targetEntry, 'media');
+          } else {
+            setQuickLookTarget({ sessionId: focusedTab.sessionId, entry: targetEntry });
+          }
           return;
         }
       }
@@ -1598,7 +1592,7 @@ export default function App() {
     effectiveShortcuts,
     connectionModal.open,
     hostKeyChallenge,
-    previewTarget,
+    previewBlocking,
     quickLookTarget,
     propertiesTarget,
     namePrompt,
@@ -1616,25 +1610,14 @@ export default function App() {
     t,
   ]);
 
-  const handleChangeLocale = useCallback(
-    (nextLocale: LocaleCode) => {
-      setLocale(nextLocale);
-      setPreferences((prev) => {
-        const next: FileOpenPreferences = { ...prev, locale: nextLocale };
-        api.savePreferences(next).catch(() => {});
-        return next;
-      });
-    },
-    [setLocale]
-  );
-
   const handleSavePreferences = useCallback(
     async (nextPrefs: FileOpenPreferences) => {
       const saved = await api.savePreferences({ ...nextPrefs, locale: nextPrefs.locale ?? locale });
       setPreferences(saved);
-      notify(t('toast.prefsSaved'));
+      if (saved.locale) setLocale(saved.locale);
+      notify(translator(saved.locale ?? locale)('toast.prefsSaved'));
     },
-    [notify, t, locale]
+    [notify, locale, setLocale]
   );
 
   const handleSetDefaultModeForExt = useCallback(
@@ -1796,6 +1779,7 @@ export default function App() {
                 : []
             }
             hasClipboard={Boolean(clipboard && clipboard.paths.length > 0)}
+            foldersFirst={preferences.foldersFirst ?? defaultPreferences.foldersFirst}
             rowDensity={rowDensity}
             springLoadedDelayMs={springLoadedDelayMs}
             shortcuts={effectiveShortcuts}
@@ -1805,7 +1789,7 @@ export default function App() {
             typeAheadEnabled={
               !connectionModal.open &&
               !hostKeyChallenge &&
-              !previewTarget &&
+              !previewBlocking &&
               !propertiesTarget &&
               !namePrompt &&
               !writeAuthDialog &&
@@ -1904,6 +1888,7 @@ export default function App() {
                     : []
                 }
                 hasClipboard={Boolean(clipboard && clipboard.paths.length > 0)}
+                foldersFirst={preferences.foldersFirst ?? defaultPreferences.foldersFirst}
                 rowDensity={rowDensity}
                 springLoadedDelayMs={springLoadedDelayMs}
                 shortcuts={effectiveShortcuts}
@@ -1913,7 +1898,7 @@ export default function App() {
                 typeAheadEnabled={
                   !connectionModal.open &&
                   !hostKeyChallenge &&
-                  !previewTarget &&
+                  !previewBlocking &&
                   !propertiesTarget &&
                   !namePrompt &&
                   !writeAuthDialog &&
@@ -2018,49 +2003,66 @@ export default function App() {
 
       {/* Modals */}
       {connectionModal.open && (
-        <ConnectionModal
-          initialProfile={connectionModal.profile}
-          availableKeys={systemInfo?.sshKeys || []}
-          sshAgentAvailable={Boolean(systemInfo?.sshAgentAvailable)}
-          busy={connectionModal.busy}
-          error={connectionModal.error}
-          onClose={() =>
-            setConnectionModal({ open: false, profile: null, busy: false, error: null })
-          }
-          onSaveOnly={async (payload) => {
-            try {
-              const saved = await api.saveConnection(payload);
-              const conns = await api.listConnections();
-              setSavedConnections(conns.saved);
-              setConnectionModal({ open: false, profile: null, busy: false, error: null });
-              notify(t('toast.connSaved', { name: saved.name }));
-            } catch (err) {
-              setConnectionModal((prev) => ({
-                ...prev,
-                error: err instanceof Error ? err.message : t('toast.fileSaveFailed'),
-              }));
+        <NativeWindow
+          kind="connection"
+          title={connectionModal.profile?.source === 'saved' ? t('connectionModal.editTitle') : t('connectionModal.newTitle')}
+        >
+          <ConnectionModal
+            initialProfile={connectionModal.profile}
+            availableKeys={systemInfo?.sshKeys || []}
+            sshAgentAvailable={Boolean(systemInfo?.sshAgentAvailable)}
+            busy={connectionModal.busy}
+            error={connectionModal.error}
+            onClose={() =>
+              setConnectionModal({ open: false, profile: null, busy: false, error: null })
             }
-          }}
-          onSaveAndConnect={(payload) => void handleConnectPayload(payload, true)}
-        />
+            onSaveOnly={async (payload) => {
+              try {
+                const saved = await api.saveConnection(payload);
+                const conns = await api.listConnections();
+                setSavedConnections(conns.saved);
+                setConnectionModal({ open: false, profile: null, busy: false, error: null });
+                notify(t('toast.connSaved', { name: saved.name }));
+              } catch (err) {
+                setConnectionModal((prev) => ({
+                  ...prev,
+                  error: err instanceof Error ? err.message : t('toast.fileSaveFailed'),
+                }));
+              }
+            }}
+            onSaveAndConnect={(payload) => void handleConnectPayload(payload, true)}
+          />
+        </NativeWindow>
       )}
 
       {hostKeyChallenge && (
-        <HostKeyModal
-          challenge={hostKeyChallenge.challenge}
-          busy={hostKeyChallenge.busy}
-          onResolve={(accept, save, replace) => void handleResolveHostKey(accept, save, replace)}
-        />
+        <NativeWindow
+          kind="hostKey"
+          title={hostKeyChallenge.challenge.status === 'mismatch' ? t('hostKeyModal.mismatchTitle') : t('hostKeyModal.unknownTitle')}
+          onDismiss={() => { if (!hostKeyChallenge.busy) void handleResolveHostKey(false, false, false); }}
+        >
+          <HostKeyModal
+            challenge={hostKeyChallenge.challenge}
+            busy={hostKeyChallenge.busy}
+            onResolve={(accept, save, replace) => void handleResolveHostKey(accept, save, replace)}
+          />
+        </NativeWindow>
       )}
 
-      {quickLookTarget && !previewTarget && (
-        <QuickLookPanel
-          sessionId={quickLookTarget.sessionId}
-          entry={quickLookTarget.entry}
-          onClose={() => setQuickLookTarget(null)}
-          onOpenFull={(entry) => openFileEntry(quickLookTarget.sessionId, entry)}
-          onMinimizeMediaToBackground={(state) => setBackgroundMedia(state)}
-        />
+      {quickLookTarget && !previewBlocking && (
+        <NativeWindow
+          kind="quickLook"
+          title={quickLookTarget.entry.name}
+        >
+          <QuickLookPanel
+            sessionId={quickLookTarget.sessionId}
+            entry={quickLookTarget.entry}
+            mediaVolume={preferences.mediaVolume}
+            onClose={() => setQuickLookTarget(null)}
+            onOpenFull={(entry) => openFileEntry(quickLookTarget.sessionId, entry)}
+            onMinimizeMediaToBackground={window.portsideDesktop ? undefined : setBackgroundMedia}
+          />
+        </NativeWindow>
       )}
 
       {backgroundMedia && (
@@ -2082,107 +2084,128 @@ export default function App() {
         />
       )}
 
-      {previewTarget && (
-        <PreviewModal
-          sessionId={previewTarget.sessionId}
-          entry={previewTarget.entry}
-          initialMode={previewTarget.mode}
-          darkMode={darkMode}
-          preferences={preferences}
-          initialMediaState={previewTarget.initialMediaState}
-          onMinimizeToBackground={(state) => setBackgroundMedia(state)}
-          onClose={() => setPreviewTarget(null)}
-          onSaved={() => {
-            setRefreshTick((tick) => tick + 1);
-            refreshSafetyStatus();
-          }}
-          onDownload={(entry) => void handleDownload(previewTarget.sessionId, [entry])}
-          onSetDefaultMode={(ext, mode) => void handleSetDefaultModeForExt(ext, mode)}
-          onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'open-with' })}
-          onNotify={notify}
-          onRequestWriteAuth={requestWriteAuthorization}
-        />
-      )}
+      {previews.map(previewTarget => (
+        <NativeWindow
+          kind="preview"
+          title={previewTarget.entry.name}
+          key={previewTarget.id}
+          focusRequest={previewTarget.focus}
+        >
+          <PreviewModal
+            sessionId={previewTarget.sessionId}
+            entry={previewTarget.entry}
+            initialMode={previewTarget.mode}
+            darkMode={darkMode}
+            preferences={preferences}
+            initialMediaState={previewTarget.initialMediaState}
+            onMinimizeToBackground={window.portsideDesktop ? undefined : setBackgroundMedia}
+            onClose={() => setPreviews(current => current.filter(item => item.id !== previewTarget.id))}
+            onSaved={() => {
+              setRefreshTick((tick) => tick + 1);
+              refreshSafetyStatus();
+            }}
+            onDownload={(entry) => void handleDownload(previewTarget.sessionId, [entry])}
+            onSetDefaultMode={(ext, mode) => void handleSetDefaultModeForExt(ext, mode)}
+            onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'open-with' })}
+            onNotify={notify}
+            onRequestWriteAuth={requestWriteAuthorization}
+          />
+        </NativeWindow>
+      ))}
 
       {settingsModal.open && (
-        <SettingsModal
-          preferences={preferences}
-          initialSection={settingsModal.initialSection}
-          onClose={() => {
-            setThemePreview(null);
-            setSettingsModal((prev) => ({ ...prev, open: false }));
-          }}
-          onChangeLocale={handleChangeLocale}
-          onPreviewTheme={(nextTheme) => setThemePreview(nextTheme)}
-          onSavePreferences={async (nextPrefs) => {
-            setThemePreview(null);
-            await handleSavePreferences(nextPrefs);
-          }}
-          onResetDefaults={async () => {
-            setThemePreview(null);
-            await handleSavePreferences({
-              ...DEFAULT_PREFERENCES_FALLBACK,
-              locale,
-            });
-          }}
-          onOpenSafetyStatus={() => setSafetyStatusOpen(true)}
-        />
+        <NativeWindow
+          kind="settings"
+          title={t('settingsModal.title')}
+        >
+          <SettingsModal
+            preferences={preferences}
+            initialSection={settingsModal.initialSection}
+            onClose={() => {
+              setThemePreview(null);
+              setSettingsModal((prev) => ({ ...prev, open: false }));
+            }}
+            onPreviewTheme={(nextTheme) => setThemePreview(nextTheme)}
+            onSavePreferences={handleSavePreferences}
+            onOpenSafetyStatus={() => setSafetyStatusOpen(true)}
+          />
+        </NativeWindow>
       )}
 
       {propertiesTarget && (
-        <PropertiesModal
-          sessionId={propertiesTarget.sessionId}
-          entries={propertiesTarget.entries}
-          initialTab={propertiesTarget.initialTab}
-          onClose={() => setPropertiesTarget(null)}
-          onUpdated={() => {
-            setRefreshTick((tick) => tick + 1);
-            refreshSafetyStatus();
-          }}
-          onNotify={notify}
-          onRequestWriteAuth={requestWriteAuthorization}
-        />
+        <NativeWindow
+          kind="properties"
+          title={propertiesTarget.entries.length === 1 ? propertiesTarget.entries[0].name : t('propertiesModal.batchTitle', { count: propertiesTarget.entries.length })}
+        >
+          <PropertiesModal
+            sessionId={propertiesTarget.sessionId}
+            entries={propertiesTarget.entries}
+            initialTab={propertiesTarget.initialTab}
+            onClose={() => setPropertiesTarget(null)}
+            onUpdated={() => {
+              setRefreshTick((tick) => tick + 1);
+              refreshSafetyStatus();
+            }}
+            onNotify={notify}
+            onRequestWriteAuth={requestWriteAuthorization}
+          />
+        </NativeWindow>
       )}
 
       {namePrompt && (
-        <NamePromptModal
+        <NativeWindow
+          kind="name"
           title={namePrompt.kind === 'folder' ? t('dialogs.newFolderTitle') : t('dialogs.newFileTitle')}
-          placeholder={
-            namePrompt.kind === 'folder'
-              ? t('dialogs.newFolderPlaceholder')
-              : t('dialogs.newFilePlaceholder')
-          }
-          confirmLabel={t('common.create')}
-          onCancel={() => setNamePrompt(null)}
-          onSubmit={(name) => void handleCreateNameSubmit(name)}
-        />
+        >
+          <NamePromptModal
+            title={namePrompt.kind === 'folder' ? t('dialogs.newFolderTitle') : t('dialogs.newFileTitle')}
+            placeholder={
+              namePrompt.kind === 'folder'
+                ? t('dialogs.newFolderPlaceholder')
+                : t('dialogs.newFilePlaceholder')
+            }
+            confirmLabel={t('common.create')}
+            onCancel={() => setNamePrompt(null)}
+            onSubmit={(name) => void handleCreateNameSubmit(name)}
+          />
+        </NativeWindow>
       )}
 
       {safetyStatusOpen && (
-        <SafetyStatusModal
-          status={safetyStatus}
-          onRefresh={refreshSafetyStatus}
-          onRevokeAll={handleRevokeAllSafetyGrants}
-          onClose={() => setSafetyStatusOpen(false)}
-        />
+        <NativeWindow
+          kind="safety"
+          title={t('safety.statusTitle')}
+        >
+          <SafetyStatusModal
+            status={safetyStatus}
+            onRefresh={refreshSafetyStatus}
+            onRevokeAll={handleRevokeAllSafetyGrants}
+            onClose={() => setSafetyStatusOpen(false)}
+          />
+        </NativeWindow>
       )}
 
       {writeAuthDialog && (
-        <WriteAuthModal
-          request={writeAuthDialog.request}
-          onAuthorized={(token) => {
-            const resolver = writeAuthDialog.resolve;
-            setWriteAuthDialog(null);
-            refreshSafetyStatus();
-            resolver(token);
-          }}
-          onCancel={() => {
-            const resolver = writeAuthDialog.resolve;
-            setWriteAuthDialog(null);
-            refreshSafetyStatus();
-            resolver(null);
-          }}
-        />
+        <NativeWindow
+          kind="authorization"
+          title={writeAuthDialog.request.operation === 'delete' ? t('safety.modalTitleDelete') : t('safety.modalTitleWrite')}
+        >
+          <WriteAuthModal
+            request={writeAuthDialog.request}
+            onAuthorized={(token) => {
+              const resolver = writeAuthDialog.resolve;
+              setWriteAuthDialog(null);
+              refreshSafetyStatus();
+              resolver(token);
+            }}
+            onCancel={() => {
+              const resolver = writeAuthDialog.resolve;
+              setWriteAuthDialog(null);
+              refreshSafetyStatus();
+              resolver(null);
+            }}
+          />
+        </NativeWindow>
       )}
 
       {/* Subtle Toast Notifications */}

@@ -1,15 +1,15 @@
 import { Calculator, Shield, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { api } from '../api/client';
-import { useI18n } from '../i18n';
-import type { FileEntry, FileProperties, SafetyPrepareRequest } from '../shared/types';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
+import type { FileEntry, FileProperties, SafetyPrepareRequest } from '../../shared/types';
 import {
   describeFileKind,
   formatBytes,
   formatDateTime,
   modeBitsToOctal,
   octalToModeBits,
-} from '../utils/format';
+} from '../../utils/format';
 
 interface PropertiesModalProps {
   sessionId: string;
@@ -138,7 +138,7 @@ export function PropertiesModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            className="window-close p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
           >
             <X size={16} />
           </button>

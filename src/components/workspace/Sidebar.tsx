@@ -17,8 +17,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useState } from 'react';
-import { useI18n } from '../i18n';
-import type { ConnectionProfile, SandboxStatus, SessionInfo, SystemInfo } from '../shared/types';
+import { useI18n } from '../../i18n';
+import type { ConnectionProfile, SandboxStatus, SessionInfo, SystemInfo } from '../../shared/types';
 
 interface SidebarProps {
   systemInfo: SystemInfo | null;

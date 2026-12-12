@@ -1,5 +1,6 @@
+import { useHostWindow } from '../common/NativeWindow';
 import { Check, ChevronDown } from 'lucide-react';
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 export interface CustomSelectOption<T extends string = string> {
@@ -29,6 +30,8 @@ export function CustomSelect<T extends string = string>({
   disabled = false,
   ariaLabel,
 }: CustomSelectProps<T>) {
+  const window = useHostWindow();
+  const document = window.document;
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [coords, setCoords] = useState<{

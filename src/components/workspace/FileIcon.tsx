@@ -13,7 +13,7 @@ import {
   Link2,
   TerminalSquare,
 } from 'lucide-react';
-import type { FileEntry } from '../shared/types';
+import type { FileEntry } from '../../shared/types';
 
 interface FileIconProps {
   entry: FileEntry;

@@ -1,3 +1,4 @@
+import { NativeWindow } from '../common/NativeWindow';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -14,9 +15,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { useI18n } from '../i18n';
-import type { ConflictAction, SearchJob, TransferJob } from '../shared/types';
-import { formatBytes, formatDateTime, formatEta, formatSpeed } from '../utils/format';
+import { useI18n } from '../../i18n';
+import type { ConflictAction, SearchJob, TransferJob } from '../../shared/types';
+import { formatBytes, formatDateTime, formatEta, formatSpeed } from '../../utils/format';
 
 interface TransferDrawerProps {
   jobs: TransferJob[];
@@ -120,72 +121,79 @@ export function TransferDrawer({
         const c = job.conflict!;
         const applyAll = Boolean(applyToAllMap[job.id]);
         return (
-          <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center p-4">
-            <div className="w-full max-w-[460px] rounded-xl bg-white dark:bg-[#191D26] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
-              <div className="px-5 py-3.5 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200/80 dark:border-amber-900/60 flex items-center gap-2.5">
-                <AlertTriangle size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
-                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {t('transferDrawer.conflictTitle')}
-                </h3>
-              </div>
-              <div className="p-5 space-y-4 text-xs">
-                <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                  {t('transferDrawer.conflictBody', { name: c.fileName })}
-                </p>
-
-                <div className="rounded-lg bg-slate-50 dark:bg-[#12151C] border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 font-mono tabular-nums text-[11.5px]">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t('transferDrawer.sourceSize')}</span>
-                    <span className="text-slate-900 dark:text-slate-100">{formatBytes(c.sourceSize)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t('transferDrawer.targetSize')}</span>
-                    <span className="text-slate-900 dark:text-slate-100">{formatBytes(c.targetSize)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t('transferDrawer.targetModified')}</span>
-                    <span className="text-slate-900 dark:text-slate-100">{formatDateTime(c.targetMtime)}</span>
-                  </div>
+          <NativeWindow
+            key={job.id}
+            kind="conflict"
+            title={t('transferDrawer.conflictTitle')}
+            onDismiss={() => onResolveConflict(job.id, 'skip', false)}
+          >
+            <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center p-4">
+              <div className="w-full max-w-[460px] rounded-xl bg-white dark:bg-[#191D26] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+                <div className="px-5 py-3.5 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200/80 dark:border-amber-900/60 flex items-center gap-2.5">
+                  <AlertTriangle size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {t('transferDrawer.conflictTitle')}
+                  </h3>
                 </div>
-
-                <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={applyAll}
-                    onChange={(e) =>
-                      setApplyToAllMap((prev) => ({ ...prev, [job.id]: e.target.checked }))
-                    }
-                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                  />
-                  {t('transferDrawer.applyToAll')}
-                </label>
-
-                <div className="pt-2 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onResolveConflict(job.id, 'skip', applyAll)}
-                    className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
-                  >
-                    {t('transferDrawer.skipBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onResolveConflict(job.id, 'rename', applyAll)}
-                    className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
-                  >
-                    {t('transferDrawer.keepBothBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onResolveConflict(job.id, 'overwrite', applyAll)}
-                    className="px-4 py-2 rounded-md bg-blue-600 text-white hover:bg-blue-700 font-medium cursor-pointer"
-                  >
-                    {t('transferDrawer.overwriteBtn')}
-                  </button>
+                <div className="p-5 space-y-4 text-xs">
+                  <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                    {t('transferDrawer.conflictBody', { name: c.fileName })}
+                  </p>
+  
+                  <div className="rounded-lg bg-slate-50 dark:bg-[#12151C] border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 font-mono tabular-nums text-[11.5px]">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">{t('transferDrawer.sourceSize')}</span>
+                      <span className="text-slate-900 dark:text-slate-100">{formatBytes(c.sourceSize)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">{t('transferDrawer.targetSize')}</span>
+                      <span className="text-slate-900 dark:text-slate-100">{formatBytes(c.targetSize)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">{t('transferDrawer.targetModified')}</span>
+                      <span className="text-slate-900 dark:text-slate-100">{formatDateTime(c.targetMtime)}</span>
+                    </div>
+                  </div>
+  
+                  <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={applyAll}
+                      onChange={(e) =>
+                        setApplyToAllMap((prev) => ({ ...prev, [job.id]: e.target.checked }))
+                      }
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    {t('transferDrawer.applyToAll')}
+                  </label>
+  
+                  <div className="pt-2 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onResolveConflict(job.id, 'skip', applyAll)}
+                      className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
+                    >
+                      {t('transferDrawer.skipBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResolveConflict(job.id, 'rename', applyAll)}
+                      className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium cursor-pointer"
+                    >
+                      {t('transferDrawer.keepBothBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResolveConflict(job.id, 'overwrite', applyAll)}
+                      className="px-4 py-2 rounded-md bg-blue-600 text-white hover:bg-blue-700 font-medium cursor-pointer"
+                    >
+                      {t('transferDrawer.overwriteBtn')}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          </NativeWindow>
         );
       })()}
 

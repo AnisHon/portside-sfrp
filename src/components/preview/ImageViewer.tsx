@@ -8,10 +8,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { api } from '../api/client';
-import { useI18n } from '../i18n';
-import type { MediaMetadata } from '../shared/types';
-import { formatBytes } from '../utils/format';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
+import type { MediaMetadata } from '../../shared/types';
+import { formatBytes } from '../../utils/format';
 
 interface ImageViewerProps {
   src: string;

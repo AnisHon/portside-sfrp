@@ -1,3 +1,4 @@
+import { translate } from '../i18n/messages';
 import type {
   ArchiveEntryPreviewResponse,
   ArchiveListResponse,
@@ -42,7 +43,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `请求失败 (${res.status})`);
+    throw new Error((data as { error?: string }).error || translate('common.requestFailed', { status: res.status }));
   }
   return data as T;
 }
@@ -133,15 +134,17 @@ export const api = {
     );
   },
 
-  getMediaMetadata(sessionId: string, targetPath: string): Promise<MediaMetadata> {
+  getMediaMetadata(sessionId: string, targetPath: string, signal?: AbortSignal): Promise<MediaMetadata> {
     return requestJson(
-      `/api/fs/media-meta?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}`
+      `/api/fs/media-meta?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}`,
+      { signal }
     );
   },
 
-  getProperties(sessionId: string, targetPath: string, includeHash = false): Promise<FileProperties> {
+  getProperties(sessionId: string, targetPath: string, includeHash = false, signal?: AbortSignal): Promise<FileProperties> {
     return requestJson(
-      `/api/fs/properties?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}&hash=${includeHash ? '1' : '0'}`
+      `/api/fs/properties?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}&hash=${includeHash ? '1' : '0'}`,
+      { signal }
     );
   },
 
@@ -150,6 +153,7 @@ export const api = {
   },
 
   savePreferences(prefs: FileOpenPreferences): Promise<FileOpenPreferences> {
+    if (window.portsideDesktop) return window.portsideDesktop.savePreferences(prefs);
     return requestJson('/api/preferences', {
       method: 'PUT',
       body: JSON.stringify(prefs),
@@ -160,10 +164,12 @@ export const api = {
     sessionId: string,
     targetPath: string,
     mode: OpenMode = 'auto',
-    confirmed = false
+    confirmed = false,
+    signal?: AbortSignal
   ): Promise<PreviewResponse> {
     return requestJson(
-      `/api/fs/preview?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}&mode=${encodeURIComponent(mode)}&confirmed=${confirmed ? '1' : '0'}`
+      `/api/fs/preview?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}&mode=${encodeURIComponent(mode)}&confirmed=${confirmed ? '1' : '0'}`,
+      { signal }
     );
   },
 
@@ -172,11 +178,13 @@ export const api = {
     targetPath: string,
     mode: 'text' | 'hex',
     offset: number,
-    length?: number
+    length?: number,
+    signal?: AbortSignal
   ): Promise<PreviewChunkResponse> {
     const lenParam = length ? `&length=${encodeURIComponent(String(length))}` : '';
     return requestJson(
-      `/api/fs/preview-chunk?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}&mode=${encodeURIComponent(mode)}&offset=${encodeURIComponent(String(offset))}${lenParam}`
+      `/api/fs/preview-chunk?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(targetPath)}&mode=${encodeURIComponent(mode)}&offset=${encodeURIComponent(String(offset))}${lenParam}`,
+      { signal }
     );
   },
 
@@ -416,7 +424,7 @@ export const api = {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error((errData as { error?: string }).error || '打包下载失败');
+      throw new Error((errData as { error?: string }).error || translate('toast.downloadFailed'));
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

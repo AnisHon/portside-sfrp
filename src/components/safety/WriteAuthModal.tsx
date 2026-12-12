@@ -1,7 +1,7 @@
+import { useHostWindow } from '../common/NativeWindow';
 import {
   AlertOctagon,
   AlertTriangle,
-  CheckCircle2,
   File as FileIconSvg,
   Folder,
   Link2,
@@ -13,16 +13,16 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../api/client';
-import { type TranslateFn, useI18n } from '../i18n';
+import { api } from '../../api/client';
+import { type TranslateFn, useI18n } from '../../i18n';
 import type {
   SafetyAuditEntry,
   SafetyPrepareRequest,
   SafetyPrepareResponse,
   SafetyStatusResponse,
   WriteOperation,
-} from '../shared/types';
-import { formatBytes, formatDateTime } from '../utils/format';
+} from '../../shared/types';
+import { formatBytes, formatDateTime } from '../../utils/format';
 
 function getOperationLabel(op: WriteOperation | 'revoke-all', t: TranslateFn): string {
   switch (op) {
@@ -56,6 +56,7 @@ interface WriteAuthModalProps {
 }
 
 export function WriteAuthModal({ request, onAuthorized, onCancel }: WriteAuthModalProps) {
+  const window = useHostWindow();
   const { t } = useI18n();
   const [loading, setLoading] = useState(true);
   const [prepared, setPrepared] = useState<SafetyPrepareResponse | null>(null);
@@ -175,7 +176,7 @@ export function WriteAuthModal({ request, onAuthorized, onCancel }: WriteAuthMod
             type="button"
             disabled={submitting}
             onClick={onCancel}
-            className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+            className="window-close p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
           >
             <X size={16} />
           </button>
@@ -460,6 +461,7 @@ export function SafetyStatusModal({
   onRevokeAll,
   onClose,
 }: SafetyStatusModalProps) {
+  const window = useHostWindow();
   const { t } = useI18n();
   const [revoking, setRevoking] = useState(false);
 
@@ -541,7 +543,7 @@ export function SafetyStatusModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            className="window-close p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
           >
             <X size={16} />
           </button>
@@ -577,31 +579,6 @@ export function SafetyStatusModal({
                 </p>
               </div>
             </div>
-          </div>
-
-          {/* Hard Safeguards Summary */}
-          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#12151C] p-3.5 space-y-2">
-            <div className="font-medium text-slate-800 dark:text-slate-200">
-              {t('safety.guaranteesTitle')}
-            </div>
-            <ul className="space-y-1.5 text-slate-600 dark:text-slate-300">
-              <li className="flex items-start gap-2">
-                <CheckCircle2 size={13.5} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                <span>{t('safety.guarantee1')}</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <CheckCircle2 size={13.5} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                <span>{t('safety.guarantee2')}</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <CheckCircle2 size={13.5} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                <span>{t('safety.guarantee3')}</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <CheckCircle2 size={13.5} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                <span>{t('safety.guarantee4')}</span>
-              </li>
-            </ul>
           </div>
 
           {/* Active Grants + Panic Lock */}

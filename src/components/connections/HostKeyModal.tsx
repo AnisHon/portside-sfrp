@@ -1,7 +1,7 @@
 import { AlertTriangle, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
-import { useI18n } from '../i18n';
-import type { HostKeyChallenge } from '../shared/types';
+import { useI18n } from '../../i18n';
+import type { HostKeyChallenge } from '../../shared/types';
 
 interface HostKeyModalProps {
   challenge: HostKeyChallenge;

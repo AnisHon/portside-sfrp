@@ -1,7 +1,7 @@
 import { KeyRound, Lock, Server, ShieldCheck, X } from 'lucide-react';
 import React, { useState } from 'react';
-import { useI18n } from '../i18n';
-import type { AuthMethod, ConnectionPayload, ConnectionProfile } from '../shared/types';
+import { useI18n } from '../../i18n';
+import type { AuthMethod, ConnectionPayload, ConnectionProfile } from '../../shared/types';
 
 interface ConnectionModalProps {
   initialProfile?: ConnectionProfile | null;
@@ -83,7 +83,7 @@ export function ConnectionModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="window-close p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X size={16} />
           </button>
