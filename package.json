@@ -2,7 +2,7 @@
   "name": "react-example",
   "private": true,
   "desktopName": "com.portside.sftp.desktop",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Portside SFTP — Cross-platform SSH/SFTP & local dual-pane file manager",
   "author": "Portside SFTP",
   "type": "module",
@@ -17,7 +17,7 @@
     "pack:win": "npm run build && npm run build:desktop && npx electron-builder --win --config electron-builder.yml",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron release server.js",
-    "test": "node --import tsx --test tests/preferences.test.mjs tests/terminal.test.mjs",
+    "test": "node --import tsx --test tests/preferences.test.mjs tests/terminal.test.mjs tests/workspace.test.mjs",
     "lint": "tsc --noEmit && node scripts/check-locales.mjs"
   },
   "dependencies": {

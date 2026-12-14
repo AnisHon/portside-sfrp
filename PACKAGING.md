@@ -47,7 +47,12 @@ pnpm run pack:linux
 npm run pack:mac
 ```
 
-- 输出文件：`release/Portside SFTP-0.0.0-arm64.dmg`、`release/Portside SFTP-0.0.0-x64.dmg` 及对应 `.zip`。
+本地构建生成 `release/Portside-SFTP-<版本>-mac-<架构>.dmg` 及对应 ZIP。GitHub Actions 在上传时会标明芯片类型。
+
+- M 系列 Mac 选择 `Apple-Silicon-arm64`。
+- Intel Mac 选择 `Intel-x64`。
+
+在「设置 → 性能诊断」查看运行架构及 Rosetta 状态。复现卡顿后可刷新并复制报告。耗时单位为毫秒，`settingsMount` 包括模块加载和窗口创建，终点为设置组件首次挂载后的 React effect，不代表系统完成绘制的时刻。
 
 ### Windows（安装版 .exe + 免安装便携版 .exe）
 

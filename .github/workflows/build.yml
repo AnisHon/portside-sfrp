@@ -122,6 +122,21 @@ jobs:
           --config electron-builder.yml
           --publish never
 
+      - name: Label macOS downloads by chip
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          case "$ARCH" in
+            arm64) chip=Apple-Silicon ;;
+            x64) chip=Intel ;;
+            *) exit 1 ;;
+          esac
+          for file in release/*-mac-"$ARCH".{dmg,zip}; do
+            mv "$file" "${file%-mac-*}-mac-$chip-${ARCH}.${file##*.}"
+          done
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
