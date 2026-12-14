@@ -1,3 +1,4 @@
+import { OfficeViewer } from './OfficeViewer';
 import { useHostWindow } from '../common/NativeWindow';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -201,6 +202,8 @@ export const QuickLookPanel: React.FC<QuickLookPanelProps> = ({
               {t('quickLook.openFull')}
             </button>
           </div>
+        ) : preview.kind === 'office' ? (
+          <OfficeViewer key={entry.path} data={preview.office} />
         ) : preview.kind === 'image' && preview.streamUrl ? (
           <ImageViewer
             src={preview.streamUrl}

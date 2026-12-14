@@ -1,3 +1,4 @@
+import { OfficeViewer } from './OfficeViewer';
 import { useHostWindow } from '../common/NativeWindow';
 import {
   AlertTriangle,
@@ -48,7 +49,7 @@ interface PreviewModalProps {
   onRequestWriteAuth: (req: SafetyPrepareRequest) => Promise<string | null>;
 }
 
-const PREVIEW_VIEW_MODES: OpenMode[] = ['archive', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'hex'];
+const PREVIEW_VIEW_MODES: OpenMode[] = ['archive', 'markdown', 'code', 'editor', 'image', 'media', 'office', 'pdf', 'hex'];
 
 export function PreviewModal({
   sessionId,
@@ -466,8 +467,8 @@ export function PreviewModal({
                         size: formatBytes(data.size),
                         limit: formatBytes(data.hardLimit || 50 * 1024 * 1024),
                       })
-                    : data.kind === 'pdf'
-                      ? t('previewModal.oversizedRejectPdfDesc', {
+                    : data.kind === 'office' || data.kind === 'pdf'
+                      ? t(data.kind === 'office' ? 'office.oversizedReject' : 'previewModal.oversizedRejectPdfDesc', {
                           size: formatBytes(data.size),
                           limit: formatBytes(data.hardLimit || 100 * 1024 * 1024),
                         })
@@ -485,7 +486,7 @@ export function PreviewModal({
                     <Download size={13.5} />
                     {t('common.download')}
                   </button>
-                  {data.kind !== 'image' && data.kind !== 'pdf' && (
+                  {data.kind !== 'image' && data.kind !== 'pdf' && data.kind !== 'office' && (
                     <button
                       type="button"
                       onClick={() => {
@@ -517,8 +518,8 @@ export function PreviewModal({
                         size: formatBytes(data.size),
                         threshold: formatBytes(data.confirmThreshold || 15 * 1024 * 1024),
                       })
-                    : data.kind === 'pdf'
-                      ? t('previewModal.largeConfirmPdfDesc', {
+                    : data.kind === 'office' || data.kind === 'pdf'
+                      ? t(data.kind === 'office' ? 'office.largeConfirm' : 'previewModal.largeConfirmPdfDesc', {
                           size: formatBytes(data.size),
                           threshold: formatBytes(data.confirmThreshold || 25 * 1024 * 1024),
                         })
@@ -554,6 +555,8 @@ export function PreviewModal({
                 </div>
               </div>
             </div>
+          ) : data.kind === 'office' ? (
+            <OfficeViewer key={entry.path} data={data.office} />
           ) : activeMode === 'archive' || data.kind === 'archive' ? (
             <ArchiveViewer
               sessionId={sessionId}

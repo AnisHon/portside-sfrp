@@ -14,6 +14,11 @@ async function buildDesktop() {
   await Promise.all([
     esbuild.build({
       ...commonOptions,
+      entryPoints: ['server/officeWorker.cjs'],
+      outfile: 'dist-electron/officeWorker.cjs',
+    }),
+    esbuild.build({
+      ...commonOptions,
       entryPoints: ['server.ts'],
       outfile: 'dist-electron/server.cjs',
       define: {

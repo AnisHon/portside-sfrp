@@ -1,3 +1,5 @@
+import { isOffice } from '../src/shared/office.ts';
+import { parseOffice } from './office.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1886,8 +1888,9 @@ async function buildTextPreviewResponse(params: {
 export async function previewFile(
   sessionId: string,
   filePath: string,
-  forcedMode: 'auto' | 'markdown' | 'code' | 'editor' | 'image' | 'media' | 'pdf' | 'archive' | 'hex' = 'auto',
-  confirmed = false
+  forcedMode: 'auto' | 'markdown' | 'code' | 'editor' | 'image' | 'media' | 'office' | 'pdf' | 'archive' | 'hex' = 'auto',
+  confirmed = false,
+  signal?: AbortSignal
 ): Promise<PreviewResponse> {
   const entry = await statPath(sessionId, filePath);
   if (!entry) throw new Error('文件不存在');
@@ -1987,6 +1990,21 @@ export async function previewFile(
       chunkSize: PREVIEW_LIMITS.HEX_CHUNK_SIZE,
     };
   };
+
+  const extension = entry.extension.toLowerCase();
+  if (forcedMode === 'office' || (forcedMode === 'auto' && isOffice(extension))) {
+    const hardLimit = 20 * 1024 * 1024;
+    const confirmThreshold = 5 * 1024 * 1024;
+    const info = { kind: 'office' as const, size: entry.size, mimeType, editable: false,
+      truncated: false, hardLimit, confirmThreshold };
+    if (entry.size > hardLimit) return { ...info, policy: 'reject' };
+    if (!confirmed && entry.size > confirmThreshold) return { ...info, policy: 'confirm' };
+    if (!isOffice(extension)) return { ...info, policy: 'load' };
+    signal?.throwIfAborted();
+    const bytes = await readByteRange(sessionId, entry.path, 0, entry.size, entry.size);
+    const office = await parseOffice(bytes, extension, signal);
+    return { ...info, policy: 'load', office: office ?? undefined };
+  }
 
   // Explicit user-selected open modes take top precedence
   if (forcedMode === 'archive') {

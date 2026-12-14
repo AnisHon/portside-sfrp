@@ -23,7 +23,7 @@ const CONFIG_DIR = path.join(os.homedir(), '.config', 'portside-sftp');
 const PREFS_FILE = path.join(CONFIG_DIR, 'preferences.json');
 
 const VALID_OPEN_MODES = new Set<OpenMode>([
-  'auto', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'archive', 'hex', 'download',
+  'auto', 'markdown', 'code', 'editor', 'image', 'media', 'office', 'pdf', 'archive', 'hex', 'download',
 ]);
 
 const VALID_THEMES = new Set<ThemeMode>(['light', 'dark', 'system']);

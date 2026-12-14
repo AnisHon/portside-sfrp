@@ -148,6 +148,8 @@
     "text": "{ext} Text",
     "video": "{ext} Video",
     "audio": "{ext} Audio",
+    "word": "Word document",
+    "excel": "Excel workbook",
     "pdf": "PDF Document",
     "generic": "{ext} File"
   },
@@ -193,6 +195,8 @@
     "mediaLabel": "Audio / Video Player",
     "mediaShort": "Media",
     "mediaDesc": "Built-in audio and video player with speed, volume, and background playback",
+    "officeLabel": "Office preview",
+    "officeDesc": "Read Word documents and Excel workbooks",
     "pdfLabel": "PDF Viewer",
     "pdfShort": "PDF",
     "pdfDesc": "Embedded PDF document preview",
@@ -205,6 +209,16 @@
     "downloadLabel": "Download Directly",
     "downloadShort": "Download",
     "downloadDesc": "Download immediately without opening a preview window"
+  },
+  "office": {
+    "sheet": "Worksheet",
+    "prev": "Previous page",
+    "next": "Next page",
+    "partial": "Partial preview. Download the original file to see all data.",
+    "empty": "No cells to display.",
+    "failed": "Cannot preview this document. It may be encrypted, damaged, too complex or unsupported.",
+    "oversizedReject": "This document is {size}, above the preview limit of {limit}. Download it to view.",
+    "largeConfirm": "This document is {size}, above {threshold}. Continuing will read the entire file and process it locally."
   },
   "archiveViewer": {
     "loadingIndex": "Reading archive contents…",

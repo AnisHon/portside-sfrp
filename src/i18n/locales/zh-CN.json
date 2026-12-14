@@ -148,6 +148,8 @@
     "text": "{ext} 文本",
     "video": "{ext} 视频",
     "audio": "{ext} 音频",
+    "word": "Word 文档",
+    "excel": "Excel 工作簿",
     "pdf": "PDF 文档",
     "generic": "{ext} 文件"
   },
@@ -193,6 +195,8 @@
     "mediaLabel": "音视频播放器",
     "mediaShort": "音视频",
     "mediaDesc": "内置音视频播放器，支持倍速、音量与后台播放",
+    "officeLabel": "Office 预览",
+    "officeDesc": "只读查看 Word 文档和 Excel 工作簿",
     "pdfLabel": "PDF 文档预览",
     "pdfShort": "PDF",
     "pdfDesc": "内嵌 PDF 浏览视图",
@@ -205,6 +209,16 @@
     "downloadLabel": "直接下载到本机",
     "downloadShort": "直接下载",
     "downloadDesc": "双击或打开时直接触发下载，不弹预览窗口"
+  },
+  "office": {
+    "sheet": "工作表",
+    "prev": "上一页",
+    "next": "下一页",
+    "partial": "仅显示部分内容，下载原文件可查看全部数据。",
+    "empty": "没有可预览的单元格。",
+    "failed": "无法预览此文档。文件可能已加密、损坏、过于复杂或格式不支持。",
+    "oversizedReject": "此文档为 {size}，超过预览上限 {limit}，请下载后查看。",
+    "largeConfirm": "此文档为 {size}，超过 {threshold}。继续将读取完整文件并在本机解析。"
   },
   "archiveViewer": {
     "loadingIndex": "正在读取压缩包内容…",

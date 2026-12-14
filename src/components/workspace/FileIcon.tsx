@@ -32,8 +32,8 @@ const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']);
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v']);
 const AUDIO_EXTS = new Set(['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac']);
-const TEXT_EXTS = new Set(['md', 'markdown', 'txt', 'log', 'rtf', 'pdf']);
-const SHEET_EXTS = new Set(['csv', 'tsv', 'xls', 'xlsx']);
+const TEXT_EXTS = new Set(['md', 'markdown', 'txt', 'log', 'rtf', 'pdf', 'doc', 'docx', 'docm']);
+const SHEET_EXTS = new Set(['csv', 'tsv', 'xls', 'xlsx', 'xlsm']);
 
 export const FileIcon = memo(function FileIcon({ entry, size = 18, className = '' }: FileIconProps) {
   const dimmed = entry.hidden ? 'opacity-65' : '';

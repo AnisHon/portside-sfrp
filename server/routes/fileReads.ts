@@ -74,12 +74,14 @@ export function registerFileReadRoutes(app: express.Express): void {
       const targetPath = String(req.query.path || '');
       const rawMode = String(req.query.mode || 'auto');
       const confirmed = req.query.confirmed === '1' || req.query.confirmed === 'true';
-      const allowedModes = ['auto', 'markdown', 'code', 'editor', 'image', 'media', 'pdf', 'archive', 'hex'] as const;
+      const allowedModes = ['auto', 'markdown', 'code', 'editor', 'image', 'media', 'office', 'pdf', 'archive', 'hex'] as const;
       const mode = (allowedModes.includes(rawMode as (typeof allowedModes)[number])
         ? rawMode
         : 'auto') as (typeof allowedModes)[number];
       if (!targetPath) return res.status(400).json({ error: '缺少路径参数' });
-      const data = await previewFile(sessionId, targetPath, mode, confirmed);
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      const data = await previewFile(sessionId, targetPath, mode, confirmed, controller.signal);
       res.json(data);
     } catch (err) {
       res.status(400).json({ error: getErrorMessage(err) });

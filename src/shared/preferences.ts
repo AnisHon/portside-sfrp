@@ -1,3 +1,4 @@
+import { officeExtensions } from './office.ts';
 import type { FileOpenPreferences } from './types.ts';
 
 export const defaultPreferences = {
@@ -23,6 +24,7 @@ export const defaultPreferences = {
     svg: 'image',
     png: 'image',
     jpg: 'image',
+    ...Object.fromEntries(officeExtensions.map(ext => [ext, 'office' as const])),
     pdf: 'pdf',
     mp4: 'media',
     mp3: 'media',

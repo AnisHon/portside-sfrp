@@ -1,3 +1,4 @@
+import { isOffice } from '../shared/office.ts';
 import type { TranslateFn } from '../i18n';
 import type { FileEntry, OpenMode } from '../shared/types';
 
@@ -129,6 +130,7 @@ export function describeFileKind(entry: FileEntry, t?: TranslateFn): string {
   if (['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac'].includes(ext)) {
     return tr('fileKinds.audio', { ext: upper }, `${upper} Audio`);
   }
+  if (isOffice(ext)) return ext.startsWith('xls') ? tr('fileKinds.excel', undefined, 'Excel') : tr('fileKinds.word', undefined, 'Word');
   if (ext === 'pdf') return tr('fileKinds.pdf', undefined, 'PDF Document');
   return tr('fileKinds.generic', { ext: upper }, `${upper} File`);
 }
@@ -147,6 +149,7 @@ export function getOpenModeOptions(t: TranslateFn): OpenModeOption[] {
     { id: 'editor', label: t('openModes.editorLabel'), shortLabel: t('openModes.editorShort'), description: t('openModes.editorDesc') },
     { id: 'image', label: t('openModes.imageLabel'), shortLabel: t('openModes.imageShort'), description: t('openModes.imageDesc') },
     { id: 'media', label: t('openModes.mediaLabel'), shortLabel: t('openModes.mediaShort'), description: t('openModes.mediaDesc') },
+    { id: 'office', label: t('openModes.officeLabel'), shortLabel: 'Office', description: t('openModes.officeDesc') },
     { id: 'pdf', label: t('openModes.pdfLabel'), shortLabel: t('openModes.pdfShort'), description: t('openModes.pdfDesc') },
     { id: 'archive', label: t('openModes.archiveLabel'), shortLabel: t('openModes.archiveShort'), description: t('openModes.archiveDesc') },
     { id: 'hex', label: t('openModes.hexLabel'), shortLabel: t('openModes.hexShort'), description: t('openModes.hexDesc') },
@@ -183,6 +186,7 @@ export function resolveEffectiveOpenMode(
   if (configured && configured !== 'auto') {
     return configured;
   }
+  if (isOffice(ext)) return 'office';
   if (isArchiveEntryName(entry.name)) return 'archive';
   if (['md', 'markdown', 'mdx'].includes(ext)) return 'markdown';
   if (entry.mimeType.startsWith('image/')) return 'image';

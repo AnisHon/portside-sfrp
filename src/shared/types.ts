@@ -135,6 +135,7 @@ export type OpenMode =
   | 'editor'
   | 'image'
   | 'media'
+  | 'office'
   | 'pdf'
   | 'archive'
   | 'hex'
@@ -253,7 +254,7 @@ export interface FileOpenPreferences {
 export type PreviewPolicy = 'load' | 'confirm' | 'reject';
 
 export interface PreviewResponse {
-  kind: 'text' | 'markdown' | 'image' | 'audio' | 'video' | 'pdf' | 'archive' | 'binary';
+  kind: 'text' | 'markdown' | 'image' | 'audio' | 'video' | 'office' | 'pdf' | 'archive' | 'binary';
   policy: PreviewPolicy;
   mimeType: string;
   size: number;
@@ -262,6 +263,7 @@ export interface PreviewResponse {
   language?: string;
   content?: string;
   hexPreview?: string;
+  office?: import('./office').OfficePreview;
   streamUrl?: string;
   chunked?: boolean;
   loadedBytes?: number;
