@@ -15,16 +15,7 @@ import path from 'node:path';
 // Electron is provided at desktop runtime when packaged via electron-builder
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const electron = require('electron') as {
-  app: {
-    name: string;
-    isPackaged: boolean;
-    getAppPath: () => string;
-    getApplicationInfoForProtocol: Electron.App['getApplicationInfoForProtocol'];
-    whenReady: () => Promise<void>;
-    quit: () => void;
-    exit: (exitCode?: number) => void;
-    on: (event: string, cb: (...args: unknown[]) => void) => void;
-  };
+  app: Electron.App;
   BrowserWindow: typeof Electron.BrowserWindow;
   Menu: {
     buildFromTemplate: (template: Record<string, unknown>[]) => unknown;
@@ -305,6 +296,20 @@ ipcMain.on('portside:start-drag', (event, filePathArg) => {
 });
 
 // Cross-app URI list clipboard integration (Dolphin/Nautilus/Finder)
+ipcMain.handle('portside:runtime', () => {
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    translated: process.platform === 'darwin' && app.runningUnderARM64Translation,
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    gpu: app.getGPUFeatureStatus().gpu_compositing,
+    processes: app.getAppMetrics().map(({ type, memory }) => ({
+      type, workingSetMiB: Math.round(memory.workingSetSize / 1024),
+    })),
+  };
+});
+
 ipcMain.handle('portside:read-clipboard-uris', () => {
   try {
     const raw = clipboard.read('text/uri-list') || '';

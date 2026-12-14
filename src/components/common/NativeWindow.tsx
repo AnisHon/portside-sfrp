@@ -1,6 +1,7 @@
 import { createContext, Suspense, useContext, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../../i18n';
+import { recordDuration } from '../../utils/diagnostics';
 import { windowSizes, type WindowKind } from '../../shared/windows';
 
 const WindowContext = createContext<Window>(window);
@@ -27,11 +28,13 @@ export function NativeWindow({ kind, title, focusRequest, onDismiss, children }:
   useLayoutEffect(() => {
     if (!desktop) return;
     const [width, height] = windowSizes[kind];
+    const started = performance.now();
     const child = window.open('about:blank', name, `width=${width},height=${height}`);
     if (!child) {
       setHost(window);
       return;
     }
+    if (kind === 'settings') recordDuration('settingsWindowOpen', performance.now() - started);
     const doc = child.document;
     const base = doc.createElement('base');
     base.href = document.baseURI;

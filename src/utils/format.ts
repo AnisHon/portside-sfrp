@@ -197,6 +197,8 @@ export function resolveEffectiveOpenMode(
 export type SortField = 'name' | 'size' | 'mtime' | 'kind' | 'permissions';
 export type SortDirection = 'asc' | 'desc';
 
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 export function sortEntries(
   entries: FileEntry[],
   field: SortField,
@@ -214,7 +216,7 @@ export function sortEntries(
     let cmp = 0;
     switch (field) {
       case 'name':
-        cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        cmp = nameCollator.compare(a.name, b.name);
         break;
       case 'size':
         cmp = a.size - b.size;
@@ -229,8 +231,8 @@ export function sortEntries(
         cmp = a.octal.localeCompare(b.octal);
         break;
     }
-    if (cmp === 0) {
-      cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    if (cmp === 0 && field !== 'name') {
+      cmp = nameCollator.compare(a.name, b.name);
     }
     return cmp * dirMul;
   });

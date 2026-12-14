@@ -1,7 +1,9 @@
+import { Diagnostics } from './Diagnostics';
 import { defaultPreferences } from '../../shared/preferences';
 import { PreferenceSections, type PreferenceDraft, type PreferenceSection } from './PreferenceSections';
 import { useHostWindow } from '../common/NativeWindow';
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Copy,
@@ -47,9 +49,11 @@ export type SettingsSection =
   | 'terminal'
   | 'open-with'
   | 'shortcuts'
+  | 'diagnostics'
   | 'advanced';
 
 interface SettingsModalProps {
+  onMounted: () => void;
   preferences: FileOpenPreferences;
   initialSection?: SettingsSection;
   onClose: () => void;
@@ -128,12 +132,14 @@ const ACTION_LABEL_KEY: Record<ShortcutActionId, `settingsModal.action_${Shortcu
 
 export function SettingsModal({
   preferences,
+  onMounted,
   initialSection = 'general',
   onClose,
   onPreviewTheme,
   onSavePreferences,
   onOpenSafetyStatus,
 }: SettingsModalProps) {
+  useEffect(onMounted, []);
   const window = useHostWindow();
   const { locale, t } = useI18n();
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -407,6 +413,7 @@ export function SettingsModal({
     { id: 'terminal', label: t('settingsModal.navTerminal'), icon: Terminal },
     { id: 'open-with', label: t('settingsModal.navOpenWith'), icon: FileCode2 },
     { id: 'shortcuts', label: t('settingsModal.navShortcuts'), icon: Keyboard },
+    { id: 'diagnostics', label: t('settingsModal.diagnostics'), icon: Activity },
     { id: 'advanced', label: t('settingsModal.navAdvanced'), icon: Wrench },
   ];
 
@@ -475,6 +482,7 @@ export function SettingsModal({
                 onOpenSafetyStatus={onOpenSafetyStatus} />
             )}
 
+            {section === 'diagnostics' && <Diagnostics />}
             {section === 'terminal' && (
               <>
                 <div className="pb-3 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">

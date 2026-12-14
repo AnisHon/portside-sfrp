@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   File,
   FileArchive,
@@ -34,7 +35,7 @@ const AUDIO_EXTS = new Set(['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac']);
 const TEXT_EXTS = new Set(['md', 'markdown', 'txt', 'log', 'rtf', 'pdf']);
 const SHEET_EXTS = new Set(['csv', 'tsv', 'xls', 'xlsx']);
 
-export function FileIcon({ entry, size = 18, className = '' }: FileIconProps) {
+export const FileIcon = memo(function FileIcon({ entry, size = 18, className = '' }: FileIconProps) {
   const dimmed = entry.hidden ? 'opacity-65' : '';
   const combined = `shrink-0 ${dimmed} ${className}`;
 
@@ -80,4 +81,4 @@ export function FileIcon({ entry, size = 18, className = '' }: FileIconProps) {
   }
 
   return <File size={size} className={`${combined} text-slate-400 dark:text-slate-500`} />;
-}
+});

@@ -35,6 +35,9 @@ import {
 } from '../../utils/format';
 import { formatShortcutDisplay } from '../../utils/shortcuts';
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu';
+import { createRefreshQueue } from './refreshQueue';
+import { recordDuration } from '../../utils/diagnostics';
+import { grid, gridColumns, gridHits, viewportRange } from './viewport';
 import { FileIcon } from './FileIcon';
 import { PaneToolbar } from './PaneToolbar';
 import type { WorkspaceTab } from './TabBar';
@@ -118,7 +121,27 @@ interface FilePaneProps {
   ) => () => void;
 }
 
-const OVERSCAN = 14;
+const FileDetails = React.memo(function FileDetails({
+  entry, highlighted,
+}: { entry: FileEntry; highlighted: boolean }) {
+  const { t } = useI18n();
+  const color = highlighted ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400';
+  return (
+    <>
+      <div className={`text-right pr-2 text-[12px] font-mono tabular-nums ${color}`}>
+        {entry.kind === 'directory' ? '—' : formatBytes(entry.size)}
+      </div>
+      <div className={`pl-2 text-[12px] font-mono tabular-nums whitespace-nowrap ${color}`}>
+        {formatDateTime(entry.mtime)}
+      </div>
+      <div className={`text-[11.5px] font-mono tabular-nums whitespace-nowrap ${color}`}
+        title={t('filePane.octalTooltip', { octal: entry.octal })}>
+        {entry.permissions}
+      </div>
+      <div className={`text-[12px] truncate ${color}`}>{describeFileKind(entry, t)}</div>
+    </>
+  );
+});
 
 export function FilePane({
   paneId,
@@ -189,6 +212,14 @@ export function FilePane({
   const [springTargetPath, setSpringTargetPath] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entry: FileEntry | null } | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const isGrid = tab.viewMode === 'grid';
+  const columns = isGrid ? gridColumns(viewportWidth) : 1;
+  const pitch = isGrid ? grid.pitch : rowHeight;
+  const updateScroll = useCallback((value: number) => {
+    const block = Math.ceil(240 / pitch) * pitch;
+    setScrollTop(Math.floor(Math.max(0, value) / block) * block);
+  }, [pitch]);
   const [viewportHeight, setViewportHeight] = useState(600);
   const [typeAheadHud, setTypeAheadHud] = useState<string>('');
   const [swipeFeedback, setSwipeFeedback] = useState<'back' | 'forward' | null>(null);
@@ -292,7 +323,9 @@ export function FilePane({
       setSearchResults(null);
     }
     try {
+      const started = performance.now();
       const res = await api.listDirectory(tab.sessionId, tab.path);
+      recordDuration('directoryRead', performance.now() - started);
       if (seq !== requestSeqRef.current) return;
       setEntries(res.entries);
       setError(null);
@@ -329,7 +362,9 @@ export function FilePane({
         setOpeningPath(options.fromEntryPath);
       }
       try {
+        const started = performance.now();
         const res = await api.listDirectory(tab.sessionId, trimmed);
+        recordDuration('directoryRead', performance.now() - started);
         if (mySeq !== navSeqRef.current) return;
         const resolvedPath = res.path || trimmed;
         detachAndCancelActiveSearch();
@@ -363,6 +398,13 @@ export function FilePane({
     [tab.sessionId, tab.path, detachAndCancelActiveSearch, onUpdateTab, onNavigate, onNotify, t]
   );
 
+  const latestLoad = useRef(loadDirectory);
+  useLayoutEffect(() => { latestLoad.current = loadDirectory; });
+  const refresh = useMemo(
+    () => createRefreshQueue(silent => latestLoad.current({ silent })),
+    [tab.id, tab.sessionId, tab.path]
+  );
+
   // Full navigation load when switching tab, session, or directory path:
   // immediately cancel any in-flight search so stale results can never hijack the new folder!
   useEffect(() => {
@@ -387,13 +429,19 @@ export function FilePane({
       return;
     }
 
-    void loadDirectory({ silent: false });
-  }, [tab.id, tab.sessionId, tab.path]);
+    void refresh.run(false);
+  }, [refresh]);
+
+  useLayoutEffect(() => () => {
+    refresh.cancel();
+    requestSeqRef.current++;
+    navSeqRef.current++;
+  }, [refresh]);
 
   // Silent in-place refresh when mutations/transfers complete (preserves scroll & avoids flicker)
   useEffect(() => {
     if (refreshTick === initialRefreshTickRef.current) return;
-    void loadDirectory({ silent: true });
+    refresh.schedule();
   }, [refreshTick]);
 
   // Real-time directory watcher SSE (fs.watch on local FS, smart signature watch on SFTP)
@@ -402,12 +450,12 @@ export function FilePane({
     const url = `/api/fs/watch?sessionId=${encodeURIComponent(tab.sessionId)}&path=${encodeURIComponent(tab.path)}`;
     const es = new EventSource(url);
     es.addEventListener('change', () => {
-      void loadDirectory({ silent: true });
+      refresh.schedule();
     });
     return () => {
       es.close();
     };
-  }, [tab.sessionId, tab.path, isSessionDisconnected, isSessionReconnecting]);
+  }, [refresh, isSessionDisconnected, isSessionReconnecting]);
 
   // Auto-refresh when returning focus to the window (e.g. after editing in Finder/Dolphin/Terminal)
   useEffect(() => {
@@ -417,7 +465,7 @@ export function FilePane({
       const now = Date.now();
       if (now - lastFocusRefresh < 800) return;
       lastFocusRefresh = now;
-      void loadDirectory({ silent: true });
+      refresh.schedule();
     };
     window.addEventListener('focus', triggerFocusRefresh);
     document.addEventListener('visibilitychange', triggerFocusRefresh);
@@ -425,7 +473,7 @@ export function FilePane({
       window.removeEventListener('focus', triggerFocusRefresh);
       document.removeEventListener('visibilitychange', triggerFocusRefresh);
     };
-  }, [tab.sessionId, tab.path]);
+  }, [refresh]);
 
   // Observe container height for virtualized list
   useEffect(() => {
@@ -434,6 +482,7 @@ export function FilePane({
     const obs = new ResizeObserver((items) => {
       for (const item of items) {
         setViewportHeight(item.contentRect.height);
+        setViewportWidth(item.contentRect.width);
       }
     });
     obs.observe(el);
@@ -449,7 +498,10 @@ export function FilePane({
       }
       return true;
     });
-    return sortEntries(filtered, tab.sortField, tab.sortDirection, foldersFirst, t);
+    const started = performance.now();
+    const sorted = sortEntries(filtered, tab.sortField, tab.sortDirection, foldersFirst, t);
+    recordDuration('directorySort', performance.now() - started);
+    return sorted;
   }, [entries, searchResults, tab.showHidden, tab.searchQuery, tab.sortField, tab.sortDirection, foldersFirst, t]);
 
   useLayoutEffect(() => {
@@ -461,31 +513,22 @@ export function FilePane({
     (targetPath: string) => {
       const container = scrollContainerRef.current;
       if (!container) return;
-      if (tab.viewMode === 'list') {
-        const idx = visibleEntriesRef.current.findIndex((e) => e.path === targetPath);
-        if (idx < 0) return;
-        const itemTop = idx * rowHeight;
-        const itemBottom = itemTop + rowHeight;
-        if (itemTop < container.scrollTop) {
-          container.scrollTop = itemTop;
-        } else if (itemBottom > container.scrollTop + container.clientHeight) {
-          container.scrollTop = itemBottom - container.clientHeight;
-        } else {
-          return;
-        }
-        setScrollTop(container.scrollTop);
-      } else {
-        const nodes = container.querySelectorAll<HTMLElement>('[data-entry-path]');
-        for (const node of nodes) {
-          if (node.dataset.entryPath === targetPath) {
-            node.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-            break;
-          }
-        }
+      const idx = visibleEntriesRef.current.findIndex((e) => e.path === targetPath);
+      if (idx < 0) return;
+      const itemTop = Math.floor(idx / columns) * pitch + (isGrid ? grid.padding : 0);
+      const itemBottom = itemTop + pitch - (isGrid ? grid.gap : 0);
+      if (itemTop < container.scrollTop) container.scrollTop = itemTop;
+      else if (itemBottom > container.scrollTop + container.clientHeight) {
+        container.scrollTop = itemBottom - container.clientHeight;
       }
+      updateScroll(container.scrollTop);
     },
-    [tab.viewMode, rowHeight]
+    [columns, pitch, isGrid, updateScroll]
   );
+
+  useLayoutEffect(() => {
+    updateScroll(scrollContainerRef.current?.scrollTop ?? 0);
+  }, [updateScroll, columns]);
 
   // Scroll newly focused item into view when keyboard selection changes
   useLayoutEffect(() => {
@@ -666,7 +709,7 @@ export function FilePane({
       if (!token) return;
       const res = await api.rename(tab.sessionId, oldPath, nextName, token);
       onNotify(t('toast.renamed', { name: nextName }));
-      await loadDirectory({ silent: true });
+      await refresh.run();
       onMutated?.();
       onSelectPaths([res.path]);
     } catch (err) {
@@ -866,18 +909,8 @@ export function FilePane({
           hitPaths.push(list[r].path);
         }
       } else {
-        const nodes = container.querySelectorAll<HTMLElement>('[data-entry-path]');
-        for (const node of nodes) {
-          const itemRect = node.getBoundingClientRect();
-          const iLeft = itemRect.left - rect.left + container.scrollLeft;
-          const iTop = itemRect.top - rect.top + container.scrollTop;
-          const iRight = iLeft + itemRect.width;
-          const iBottom = iTop + itemRect.height;
-          if (iLeft < right && iRight > left && iTop < bottom && iBottom > top) {
-            const p = node.dataset.entryPath;
-            if (p) hitPaths.push(p);
-          }
-        }
+        const hits = gridHits(list.length, columns, viewportWidth, { left, top, right, bottom });
+        for (const index of hits) hitPaths.push(list[index].path);
       }
 
       const nextSelection = additive
@@ -1200,7 +1233,7 @@ export function FilePane({
           id: 'refresh',
           label: t('contextMenu.refreshDir'),
           shortcut: formatShortcutDisplay(shortcuts.refresh),
-          onClick: () => void loadDirectory(),
+          onClick: () => void refresh.run(false),
         },
         {
           id: 'open-in-terminal',
@@ -1321,12 +1354,8 @@ export function FilePane({
     return items;
   };
 
-  // Virtualization slice for List mode
-  const totalRows = visibleEntries.length;
-  const startRow = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
-  const endRow = Math.min(totalRows, Math.ceil((scrollTop + viewportHeight) / rowHeight) + OVERSCAN);
-  const topSpacer = startRow * rowHeight;
-  const bottomSpacer = Math.max(0, (totalRows - endRow) * rowHeight);
+  const { from: startRow, to: endRow, before: topSpacer, after: bottomSpacer } =
+    viewportRange(visibleEntries.length, columns, pitch, viewportHeight, scrollTop);
 
   const renderSortIcon = (field: SortField) => {
     if (tab.sortField !== field) return null;
@@ -1405,7 +1434,7 @@ export function FilePane({
         }}
         onRefresh={() => {
           detachAndCancelActiveSearch();
-          void loadDirectory();
+          void refresh.run(false);
         }}
         onNavigate={(p) => {
           void requestNavigate(p);
@@ -1578,7 +1607,8 @@ export function FilePane({
       <div
         ref={scrollContainerRef}
         data-file-pane={paneId}
-        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        data-columns={columns}
+        onScroll={(e) => updateScroll(e.currentTarget.scrollTop)}
         onMouseDown={handleCanvasMouseDown}
         onClick={() => {
           if (suppressNextCanvasClickRef.current) {
@@ -1603,7 +1633,7 @@ export function FilePane({
           }
         }}
         onDrop={(e) => void handleDropToTarget(e, tab.path)}
-        className={`flex-1 overflow-y-auto overflow-x-hidden relative select-none ${
+        className={`flex-1 overflow-y-auto overflow-x-hidden relative select-none [overflow-anchor:none] ${
           dragOverCanvas && !dragOverFolderPath
             ? 'ring-2 ring-inset ring-blue-500/80 bg-blue-50/40 dark:bg-blue-950/20'
             : ''
@@ -1677,7 +1707,7 @@ export function FilePane({
             ) : (
               <button
                 type="button"
-                onClick={() => void loadDirectory()}
+                onClick={() => void refresh.run(false)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
               >
                 <RefreshCw size={13} />
@@ -1858,42 +1888,7 @@ export function FilePane({
                     )}
                   </div>
 
-                  {/* Size */}
-                  <div
-                    className={`text-right pr-2 text-[12px] font-mono tabular-nums ${
-                      isSelected && isFocused ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {entry.kind === 'directory' ? '—' : formatBytes(entry.size)}
-                  </div>
-
-                  {/* Modified Date */}
-                  <div
-                    className={`pl-2 text-[12px] font-mono tabular-nums whitespace-nowrap ${
-                      isSelected && isFocused ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {formatDateTime(entry.mtime)}
-                  </div>
-
-                  {/* Permissions */}
-                  <div
-                    className={`text-[11.5px] font-mono tabular-nums whitespace-nowrap ${
-                      isSelected && isFocused ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                    title={t('filePane.octalTooltip', { octal: entry.octal })}
-                  >
-                    {entry.permissions}
-                  </div>
-
-                  {/* Kind */}
-                  <div
-                    className={`text-[12px] truncate ${
-                      isSelected && isFocused ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {describeFileKind(entry, t)}
-                  </div>
+                  <FileDetails entry={entry} highlighted={isSelected && isFocused} />
                 </div>
               );
             })}
@@ -1901,8 +1896,16 @@ export function FilePane({
           </div>
         ) : (
           /* Icon Grid View (Finder style) */
-          <div className="p-3 grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
-            {visibleEntries.map((entry, idx) => {
+          <div className="grid" style={{
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+            gridAutoRows: grid.pitch - grid.gap,
+            gap: grid.gap,
+            padding: grid.padding,
+            paddingTop: grid.padding + topSpacer,
+            paddingBottom: grid.padding + bottomSpacer,
+          }}>
+            {visibleEntries.slice(startRow, endRow).map((entry, offset) => {
+              const idx = startRow + offset;
               const isSelected = selectedSet.has(entry.path);
               const isCut = cutSet.has(entry.path);
               const isRenaming = renamingPath === entry.path;

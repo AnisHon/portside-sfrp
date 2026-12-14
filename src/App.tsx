@@ -36,16 +36,13 @@ import type {
   ThemeMode,
   TransferJob,
 } from './shared/types';
+import { recordDuration } from './utils/diagnostics';
 import { getParentPath, resolveEffectiveOpenMode } from './utils/format';
 import { getEffectiveShortcuts, matchesShortcut } from './utils/shortcuts';
 
 const PreviewModal = lazy(async () => ({
   default: (await import('./components/preview/PreviewModal')).PreviewModal,
 }));
-const SettingsModal = lazy(async () => ({
-  default: (await import('./components/settings/SettingsModal')).SettingsModal,
-}));
-
 interface ClipboardData {
   mode: 'copy' | 'cut';
   sessionId: string;
@@ -162,8 +159,11 @@ export default function App() {
   });
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean;
+    component?: typeof import('./components/settings/SettingsModal').SettingsModal;
     initialSection: SettingsSection;
-  }>({ open: false, initialSection: 'general' });
+    started: number;
+  }>({ open: false, initialSection: 'general', started: 0 });
+  const SettingsModal = settingsModal.component;
   const [propertiesTarget, setPropertiesTarget] = useState<{
     sessionId: string;
     entries: FileEntry[];
@@ -238,6 +238,17 @@ export default function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
   }, []);
+
+  // Load the small settings chunk before creating the portal, avoiding a fallback-only first commit.
+  const openSettings = useCallback(async (initialSection: SettingsSection) => {
+    const started = performance.now();
+    try {
+      const { SettingsModal: component } = await import('./components/settings/SettingsModal');
+      setSettingsModal({ open: true, component, initialSection, started });
+    } catch {
+      notify(t('settingsModal.loadError'), 'error');
+    }
+  }, [notify, t]);
 
   const refreshSafetyStatus = useCallback(() => {
     api
@@ -1319,19 +1330,8 @@ export default function App() {
 
           let step = 1;
           if (isGrid && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-            // Measure actual column count in grid view
-            const nodes = Array.from(document.querySelectorAll<HTMLElement>(
-              `[data-file-pane="${focusedPane}"] [data-entry-path]`
-            ));
-            if (nodes.length >= 2) {
-              const firstTop = nodes[0].getBoundingClientRect().top;
-              let cols = 1;
-              for (let i = 1; i < nodes.length; i++) {
-                if (Math.abs(nodes[i].getBoundingClientRect().top - firstTop) < 8) cols++;
-                else break;
-              }
-              step = Math.max(1, cols);
-            }
+            const pane = document.querySelector<HTMLElement>(`[data-file-pane="${focusedPane}"]`);
+            step = Number(pane?.dataset.columns) || 1;
           }
 
           let nextIdx = curIdx;
@@ -1383,7 +1383,7 @@ export default function App() {
 
       if (matchesShortcut(e, effectiveShortcuts.openSettings)) {
         e.preventDefault();
-        setSettingsModal({ open: true, initialSection: 'general' });
+        openSettings('general');
         return;
       }
 
@@ -1599,6 +1599,7 @@ export default function App() {
     writeAuthDialog,
     safetyStatusOpen,
     settingsModal.open,
+    openSettings,
     updatePrimaryTab,
     updateSecondaryTab,
     goHistory,
@@ -1759,7 +1760,7 @@ export default function App() {
               return next;
             });
           }}
-          onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'general' })}
+          onOpenSettings={() => openSettings('general')}
           onOpenSafetyStatus={() => setSafetyStatusOpen(true)}
           onReconnectSession={(id) => void handleReconnectSession(id)}
         />
@@ -1806,7 +1807,7 @@ export default function App() {
             onGoUp={() => navigatePane('primary', getParentPath(activePrimaryTab.path))}
             onSelectPaths={setSelectedPrimary}
             onOpenPreview={(entry, mode) => openFileEntry(activePrimaryTab.sessionId, entry, mode)}
-            onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'open-with' })}
+            onOpenSettings={() => openSettings('open-with')}
             onOpenProperties={(entry) =>
               setPropertiesTarget({
                 sessionId: activePrimaryTab.sessionId,
@@ -1915,7 +1916,7 @@ export default function App() {
                 onGoUp={() => navigatePane('secondary', getParentPath(secondaryTab.path))}
                 onSelectPaths={setSelectedSecondary}
                 onOpenPreview={(entry, mode) => openFileEntry(secondaryTab.sessionId, entry, mode)}
-                onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'open-with' })}
+                onOpenSettings={() => openSettings('open-with')}
                 onOpenProperties={(entry) =>
                   setPropertiesTarget({
                     sessionId: secondaryTab.sessionId,
@@ -2106,19 +2107,20 @@ export default function App() {
             }}
             onDownload={(entry) => void handleDownload(previewTarget.sessionId, [entry])}
             onSetDefaultMode={(ext, mode) => void handleSetDefaultModeForExt(ext, mode)}
-            onOpenSettings={() => setSettingsModal({ open: true, initialSection: 'open-with' })}
+            onOpenSettings={() => openSettings('open-with')}
             onNotify={notify}
             onRequestWriteAuth={requestWriteAuthorization}
           />
         </NativeWindow>
       ))}
 
-      {settingsModal.open && (
+      {settingsModal.open && SettingsModal && (
         <NativeWindow
           kind="settings"
           title={t('settingsModal.title')}
         >
           <SettingsModal
+            onMounted={() => recordDuration('settingsMount', performance.now() - settingsModal.started)}
             preferences={preferences}
             initialSection={settingsModal.initialSection}
             onClose={() => {

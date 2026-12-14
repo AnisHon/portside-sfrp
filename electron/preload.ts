@@ -1,6 +1,17 @@
 import type { FileOpenPreferences } from '../src/shared/types';
 
+export interface RuntimeInfo {
+  platform: string;
+  arch: string;
+  translated: boolean;
+  version: string;
+  electron: string;
+  gpu?: string;
+  processes: { type: string; workingSetMiB: number }[];
+}
+
 export interface PortsideDesktopBridge {
+  runtime: () => Promise<RuntimeInfo>;
   platform: string;
   defaultDownloadFolder: () => Promise<string>;
   chooseDownloadFolder: () => Promise<string | null>;
@@ -34,6 +45,7 @@ try {
 
   contextBridge.exposeInMainWorld('portsideDesktop', {
     platform: process.platform,
+    runtime: () => ipcRenderer.invoke('portside:runtime') as Promise<RuntimeInfo>,
     defaultDownloadFolder: () => ipcRenderer.invoke('portside:download-folder') as Promise<string>,
     chooseDownloadFolder: () => ipcRenderer.invoke('portside:choose-folder') as Promise<string | null>,
     savePreferences: prefs => ipcRenderer.invoke('portside:save-preferences', prefs) as Promise<FileOpenPreferences>,
