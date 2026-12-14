@@ -14,7 +14,34 @@ on:
           - windows
           - macos
 
+      arch:
+        description: Architecture (Apple silicon is arm64)
+        type: choice
+        default: all
+        options: [all, x64, arm64]
+      fast:
+        description: Reduce compression for Windows and macOS test builds
+        type: boolean
+        default: false
+      portable:
+        description: Include Windows portable executable
+        type: boolean
+        default: true
+      mac_zip:
+        description: Also build macOS ZIP archives
+        type: boolean
+        default: false
+
   push:
+    # Warm shared caches only when build inputs change. Tag pushes ignore path filters.
+    branches: [main]
+    paths:
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - patches/**
+      - electron-builder.yml
+      - .github/workflows/build.yml
+      - scripts/package-ci.sh
     tags:
       - "v*"
 
@@ -33,6 +60,7 @@ jobs:
         id: matrix
         shell: bash
         env:
+          ARCH: ${{ inputs.arch || 'all' }}
           PLATFORM: ${{ inputs.platform || 'all' }}
         run: |
           MATRIX='[
@@ -43,7 +71,7 @@ jobs:
               "arch": "x64"
             },
             {
-              "os": "windows-latest",
+              "os": "windows-2022",
               "platform": "windows",
               "target": "win",
               "arch": "x64"
@@ -63,11 +91,16 @@ jobs:
           ]'
 
           MATRIX=$(echo "$MATRIX" | jq -c \
-            --arg platform "$PLATFORM" \
+            --arg platform "$PLATFORM" --arg arch "$ARCH" \
             '{include: map(select(
-              $platform == "all" or .platform == $platform
+              ($platform == "all" or .platform == $platform) and
+              ($arch == "all" or .arch == $arch)
             ))}')
 
+          if ! jq -e '.include | length > 0' <<< "$MATRIX" >/dev/null; then
+            echo "::error::Unsupported platform and architecture: $PLATFORM / $ARCH"
+            exit 1
+          fi
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
 
   build:
@@ -80,24 +113,51 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
 
     env:
+      WARM_ONLY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 10
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
+
+      - name: Check release version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag does not match package.json ($version)"
+            exit 1
+          fi
+
+      - name: Restore Electron and native build caches
+        uses: actions/cache/restore@v5
+        id: desktop-cache
+        with:
+          key: desktop-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('pnpm-lock.yaml', 'electron-builder.yml', 'patches/**') }}
+          path: |
+            ~/.cache/electron
+            ~/Library/Caches/electron
+            ~/AppData/Local/electron/Cache
+            ~/.cache/node-gyp
+            ~/Library/Caches/node-gyp
+            ~/AppData/Local/node-gyp/Cache
+            ~/.electron-gyp
+            ${{ runner.temp }}/electron-builder
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -105,7 +165,7 @@ jobs:
       - name: Check types and translations
         run: pnpm run lint
 
-      - name: Test preferences
+      - name: Run tests
         run: pnpm test
 
       - name: Build frontend
@@ -115,30 +175,35 @@ jobs:
         run: pnpm run build:desktop
 
       - name: Package Electron
-        run: >
-          pnpm exec electron-builder
-          --${{ matrix.target }}
-          --${{ matrix.arch }}
-          --config electron-builder.yml
-          --publish never
-
-      - name: Label macOS downloads by chip
-        if: matrix.platform == 'macos'
+        if: env.WARM_ONLY != 'true' || steps.desktop-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder
+          TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
-        run: |
-          case "$ARCH" in
-            arm64) chip=Apple-Silicon ;;
-            x64) chip=Intel ;;
-            *) exit 1 ;;
-          esac
-          for file in release/*-mac-"$ARCH".{dmg,zip}; do
-            mv "$file" "${file%-mac-*}-mac-$chip-${ARCH}.${file##*.}"
-          done
+          FAST: ${{ inputs.fast }}
+          PORTABLE: ${{ github.event_name != 'workflow_dispatch' || inputs.portable }}
+          MAC_ZIP: ${{ inputs.mac_zip }}
+        run: bash scripts/package-ci.sh
+
+      - name: Save shared desktop cache on main
+        if: github.ref == 'refs/heads/main' && steps.desktop-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.desktop-cache.outputs.cache-primary-key }}
+          path: |
+            ~/.cache/electron
+            ~/Library/Caches/electron
+            ~/AppData/Local/electron/Cache
+            ~/.cache/node-gyp
+            ~/Library/Caches/node-gyp
+            ~/AppData/Local/node-gyp/Cache
+            ~/.electron-gyp
+            ${{ runner.temp }}/electron-builder
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        if: env.WARM_ONLY != 'true'
+        uses: actions/upload-artifact@v6
         with:
           name: portside-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
@@ -155,7 +220,7 @@ jobs:
 
     needs: build
 
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
 
     runs-on: ubuntu-latest
 
@@ -164,13 +229,25 @@ jobs:
 
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: artifacts
           merge-multiple: true
 
+      - name: Verify release files and generate checksums
+        working-directory: artifacts
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          base="Portside-SFTP-$version"
+          files=("$base-linux-x86_64.AppImage" "$base-win-x64-setup.exe" "$base-win-x64-portable.exe"
+                 "$base-mac-Apple-Silicon-arm64.dmg" "$base-mac-Intel-x64.dmg")
+          for file in "${files[@]}"; do
+            test -s "$file" || { echo "::error::Missing $file"; exit 1; }
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: Portside SFTP ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}

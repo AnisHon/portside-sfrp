@@ -4,12 +4,10 @@
 
 ## 1. 环境准备
 
-- Node.js 20+（推荐 Node 22 LTS）
-- 首次打包前安装桌面打包工具依赖（只需执行一次）：
+使用 Node.js 22 和 pnpm 10，在仓库根目录安装锁定版本的依赖。
 
 ```bash
-npm install
-npm install -D electron electron-builder
+pnpm install --frozen-lockfile
 ```
 
 ## 2. 按平台打包命令
@@ -39,7 +37,7 @@ pnpm run pack:linux
 
 应用图标源文件为 `public/icon.png`。手动创建桌面入口时，请使用文件名 `com.portside.sftp.desktop` 以匹配 Wayland 应用 ID，并将 `Icon` 设为图标的绝对路径。
 
-### macOS（.dmg / .zip，支持 Apple Silicon & Intel）
+### macOS（.dmg，支持 Apple Silicon & Intel）
 
 > 建议在 macOS 机器上执行以获得完整的 `.dmg` 镜像封装与签名支持。
 
@@ -47,7 +45,7 @@ pnpm run pack:linux
 npm run pack:mac
 ```
 
-本地构建生成 `release/Portside-SFTP-<版本>-mac-<架构>.dmg` 及对应 ZIP。GitHub Actions 在上传时会标明芯片类型。
+本地构建生成 `release/Portside-SFTP-<版本>-mac-<架构>.dmg`。GitHub Actions 在上传时会标明芯片类型。
 
 - M 系列 Mac 选择 `Apple-Silicon-arm64`。
 - Intel Mac 选择 `Intel-x64`。
@@ -61,8 +59,8 @@ npm run pack:win
 ```
 
 - 输出文件：
-  - `release/Portside-SFTP-0.0.0-x64-nsis.exe`（标准图形化安装向导）
-  - `release/Portside-SFTP-0.0.0-x64-portable.exe`（单文件绿色免安装版，双击即用）
+  - `release/Portside-SFTP-<版本>-win-x64-setup.exe`（标准图形化安装向导）
+  - `release/Portside-SFTP-<版本>-win-x64-portable.exe`（单文件绿色免安装版，双击即用）
 - 注：在 Linux/macOS 上交叉打包 Windows `.exe` 时，若需自定义图标和 PE 元数据，安装 `wine` 即可；在 Windows 本机执行则开箱即用。
 
 ## 3. 单独验证打包产物（不生成安装包）
@@ -76,3 +74,9 @@ npm run build:desktop
 - `dist/` — 前端生产静态资源
 - `dist-electron/server.cjs` — 打包后的 Express + SSH2/SFTP 后端引擎
 - `dist-electron/main.cjs` & `dist-electron/preload.cjs` — Electron 桌面主进程与预加载桥接脚本
+
+## 4. GitHub Actions
+
+- 在 Actions 中选择 **Build and Release Electron → Run workflow**。按平台和架构筛选，ARM64 当前只支持 macOS。测试时可用 `fast` 降低 Windows 和 macOS 压缩等级，取消 `portable` 跳过 Windows 便携版，或开启 `mac_zip` 额外生成 ZIP。手动运行只上传构建产物。
+- 主分支的锁文件、补丁或打包配置变化时，工作流会预热依赖和 Electron 缓存。缓存未命中时用 `--dir` 生成未封装应用，跳过安装包制作。若同时推送标签，首次发布可能早于预热完成。
+- 推送与 `package.json` 版本匹配的标签（例如 `v1.5.0`）后，工作流会核对一个 AppImage、两个 EXE 和两个 DMG，生成 `SHA256SUMS` 并发布。各平台的打包耗时和文件大小可在运行摘要中查看。

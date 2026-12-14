@@ -2,7 +2,7 @@
   "name": "react-example",
   "private": true,
   "desktopName": "com.portside.sftp.desktop",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Portside SFTP — Cross-platform SSH/SFTP & local dual-pane file manager",
   "author": "Portside SFTP",
   "type": "module",

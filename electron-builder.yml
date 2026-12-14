@@ -3,7 +3,7 @@ productName: Portside SFTP
 icon: public/icon.png
 copyright: Copyright © 2026 Portside SFTP
 
-compression: maximum
+compression: normal
 removePackageScripts: true
 removePackageKeywords: true
 
@@ -69,7 +69,6 @@ mac:
   category: public.app-category.developer-tools
   target:
     - dmg
-    - zip
   artifactName: Portside-SFTP-${version}-mac-${arch}.${ext}
 
 # Fast random access when launching directly from the mounted AppImage.
@@ -79,6 +78,7 @@ appImage:
   compression: zstd
 
 linux:
+  compression: maximum
   executableName: com.portside.sftp
   syncDesktopName: true
   category: Utility;System;FileTools
