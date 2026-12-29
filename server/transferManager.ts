@@ -1,19 +1,18 @@
+import { UPLOAD_RETENTION } from './uploadStorage.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Response } from 'express';
-import type { ConflictAction, TransferJob } from '../src/shared/types.ts';
+import { hashFile, inspect, pathsFor, publish, stageFile, unchanged } from './transferFiles.ts';
+import type { ConflictAction, TransferJob, FileEntry } from '../src/shared/types.ts';
 import { type ActiveWriteGrant, bindJobToWriteGrant } from './safetyLock.ts';
 import {
   createDirectory,
   createSessionReadStream,
-  createSessionWriteStream,
-  deletePathRecursive,
+  removeTransferEntry,
   getSessionInfo,
   joinSessionPath,
   listDirectory,
-  renamePath,
-  statPath,
 } from './sessionManager.ts';
 
 interface ConflictWaiter {
@@ -113,7 +112,7 @@ export function listTransfers(): TransferJob[] {
 
 export function cancelTransfer(jobId: string): boolean {
   const internal = jobs.get(jobId);
-  if (!internal) return false;
+  if (!internal || !['queued', 'conflict', 'running'].includes(internal.job.status)) return false;
   internal.abortController.abort();
   if (internal.conflictWaiter) {
     internal.conflictWaiter.resolve({ action: 'skip', applyToAll: true });
@@ -123,9 +122,7 @@ export function cancelTransfer(jobId: string): boolean {
   internal.job.conflict = undefined;
   internal.job.speedBps = 0;
   internal.job.etaSeconds = null;
-  const release = internal.activeGrantRelease;
-  internal.activeGrantRelease = undefined;
-  release?.('传输任务已取消，已立即恢复只读锁定');
+  // Release in the job finally block after cleanup of its own staging file.
   broadcastJob(internal, true);
   return true;
 }
@@ -137,11 +134,13 @@ export function resolveTransferConflict(
 ): boolean {
   const internal = jobs.get(jobId);
   if (!internal || !internal.conflictWaiter) return false;
+  if (action === 'merge' && !internal.job.conflict?.directories) return false;
+  if (action === 'overwrite' && internal.job.conflict?.directories && !internal.job.conflict.canReplace) return false;
   const waiter = internal.conflictWaiter;
   internal.conflictWaiter = undefined;
   internal.job.conflict = undefined;
   internal.job.status = 'running';
-  if (applyToAll) {
+  if (applyToAll && action !== 'merge') {
     internal.conflictPolicy = action;
   }
   broadcastJob(internal, true);
@@ -158,7 +157,7 @@ export function getTransferRetryMeta(jobId: string): TransferRetryMeta | null {
 
 export function retryTransfer(jobId: string, grant: ActiveWriteGrant): boolean {
   const internal = jobs.get(jobId);
-  if (!internal || !internal.retryFn) return false;
+  if (!internal || !internal.retryFn || internal.activeGrantRelease) return false;
   if (internal.job.status !== 'failed' && internal.job.status !== 'cancelled') return false;
 
   internal.abortController = new AbortController();
@@ -167,6 +166,7 @@ export function retryTransfer(jobId: string, grant: ActiveWriteGrant): boolean {
   internal.job.conflict = undefined;
   internal.job.bytesTransferred = 0;
   internal.job.filesCompleted = 0;
+  internal.job.skipped = 0;
   internal.job.speedBps = 0;
   internal.job.etaSeconds = null;
   internal.lastSpeedSampleAt = Date.now();
@@ -205,9 +205,14 @@ async function waitForConflictDecision(
   targetPath: string,
   sourceSize: number,
   targetSize: number,
-  targetMtime: number
+  targetMtime: number,
+  directories = false,
+  canReplace = false
 ): Promise<ConflictAction> {
-  if (internal.conflictPolicy) return internal.conflictPolicy;
+  internal.abortController.signal.throwIfAborted();
+  if (internal.conflictPolicy) {
+    return directories && internal.conflictPolicy === 'overwrite' ? 'merge' : internal.conflictPolicy;
+  }
 
   internal.job.status = 'conflict';
   internal.job.speedBps = 0;
@@ -215,7 +220,8 @@ async function waitForConflictDecision(
   internal.job.conflict = {
     sourcePath,
     targetPath,
-    fileName: path.posix.basename(targetPath),
+    fileName: pathsFor(internal.job.targetSessionId!).basename(targetPath),
+    directories, canReplace,
     sourceSize,
     targetSize,
     targetMtime,
@@ -229,99 +235,15 @@ async function waitForConflictDecision(
 }
 
 async function findAvailableName(sessionId: string, targetPath: string): Promise<string> {
-  const dir = sessionId === 'local' ? path.dirname(targetPath) : path.posix.dirname(targetPath);
-  const ext = path.posix.extname(targetPath);
-  const base = path.posix.basename(targetPath, ext);
+  const dir = pathsFor(sessionId).dirname(targetPath);
+  const ext = pathsFor(sessionId).extname(targetPath);
+  const base = pathsFor(sessionId).basename(targetPath, ext);
   for (let i = 1; i < 1000; i++) {
     const candidate = joinSessionPath(sessionId, dir, `${base} (${i})${ext}`);
-    const exists = await statPath(sessionId, candidate);
+    const exists = await inspect(sessionId, candidate);
     if (!exists) return candidate;
   }
   return joinSessionPath(sessionId, dir, `${base}-${Date.now()}${ext}`);
-}
-
-async function streamFileTransfer(
-  readStream: NodeJS.ReadableStream,
-  writeStream: NodeJS.WritableStream,
-  internal: InternalJob
-): Promise<void> {
-  const signal = internal.abortController.signal;
-  if (signal.aborted) {
-    throw new Error('已取消传输');
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const finish = (err?: Error) => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener('abort', onAbort);
-      if (err) reject(err);
-      else resolve();
-    };
-
-    const onAbort = () => {
-      (readStream as fs.ReadStream).destroy?.();
-      (writeStream as fs.WriteStream).destroy?.();
-      finish(new Error('已取消传输'));
-    };
-
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    readStream.on('data', (chunk: Buffer) => {
-      internal.job.bytesTransferred += chunk.length;
-      broadcastJob(internal, false);
-    });
-
-    readStream.once('error', (err) => {
-      (writeStream as fs.WriteStream).destroy?.();
-      finish(err);
-    });
-    writeStream.once('error', (err) => {
-      (readStream as fs.ReadStream).destroy?.();
-      finish(err);
-    });
-    writeStream.once('close', () => finish());
-    writeStream.once('finish', () => {
-      // Wait for close when available; local fs emits both finish and close
-    });
-
-    readStream.pipe(writeStream);
-  });
-}
-
-interface TransferLeaf {
-  sourcePath: string;
-  targetPath: string;
-  size: number;
-  isDir: boolean;
-}
-
-async function collectTree(
-  srcSessionId: string,
-  srcPath: string,
-  dstSessionId: string,
-  dstPath: string,
-  leaves: TransferLeaf[]
-): Promise<void> {
-  const st = await statPath(srcSessionId, srcPath);
-  if (!st) throw new Error(`源路径不存在: ${srcPath}`);
-
-  if (st.kind === 'directory') {
-    leaves.push({ sourcePath: srcPath, targetPath: dstPath, size: 0, isDir: true });
-    const { entries } = await listDirectory(srcSessionId, srcPath);
-    for (const child of entries) {
-      await collectTree(
-        srcSessionId,
-        child.path,
-        dstSessionId,
-        joinSessionPath(dstSessionId, dstPath, child.name),
-        leaves
-      );
-    }
-  } else {
-    leaves.push({ sourcePath: srcPath, targetPath: dstPath, size: st.size, isDir: false });
-  }
 }
 
 export function startCopyOrMoveJob(
@@ -342,7 +264,7 @@ export function startCopyOrMoveJob(
 
   const label =
     params.sourcePaths.length === 1
-      ? path.posix.basename(params.sourcePaths[0])
+      ? pathsFor(params.sourceSessionId).basename(params.sourcePaths[0])
       : `${params.sourcePaths.length} 个项目`;
 
   const internal: InternalJob = {
@@ -379,125 +301,110 @@ export function startCopyOrMoveJob(
       internal.job.status = 'running';
       broadcastJob(internal, true);
 
-      // Fast path: move within same session using native FS / SFTP server-side rename (zero client streaming)
-      if (params.mode === 'move' && params.sourceSessionId === params.targetSessionId) {
-        internal.job.totalFiles = params.sourcePaths.length;
-        const sep = params.targetSessionId === 'local' ? path.sep : '/';
-        for (const srcPath of params.sourcePaths) {
-          if (internal.abortController.signal.aborted) throw new Error('已取消传输');
-          const name = params.targetSessionId === 'local' ? path.basename(srcPath) : path.posix.basename(srcPath);
-          let destPath = joinSessionPath(params.targetSessionId, params.targetDir, name);
-          // Skip no-op same-location move or moving a folder into itself/descendant
-          if (destPath === srcPath || destPath.startsWith(srcPath + sep)) {
-            internal.job.filesCompleted++;
-            broadcastJob(internal, true);
-            continue;
+      const { sourceSessionId: src, targetSessionId: dst, mode } = params;
+      const { job } = internal;
+      const { signal } = internal.abortController;
+      const moving = mode === 'move';
+      const nativeMove = moving && src === dst;
+      const verified: { entry: FileEntry; destination: string; digest: string }[] = [];
+      const directories: string[] = [];
+      job.totalBytes = 0;
+      job.totalFiles = 0;
+      job.skipped = 0;
+      job.backups ??= [];
+
+      const transfer = async (entry: FileEntry, dest: string, root: boolean): Promise<void> => {
+        signal.throwIfAborted();
+        const source = entry.path;
+        const directory = entry.kind === 'directory';
+        const paths = pathsFor(src);
+        if (src === dst) {
+          const relative = paths.relative(source, dest);
+          if (!relative) {
+            if (moving) return;
+            dest = await findAvailableName(dst, dest);
+          } else if (directory && relative !== '..' && !relative.startsWith('..' + paths.sep) && !paths.isAbsolute(relative)) {
+            throw new Error('不能将目录传输到自身的子目录');
           }
-          let overwriteTarget = false;
-          const existing = await statPath(params.targetSessionId, destPath);
-          if (existing) {
-            const srcStat = await statPath(params.sourceSessionId, srcPath);
-            const action = await waitForConflictDecision(
-              internal,
-              srcPath,
-              destPath,
-              srcStat?.size ?? 0,
-              existing.size,
-              existing.mtime
-            );
-            if (action === 'skip') {
-              internal.job.filesCompleted++;
-              broadcastJob(internal, true);
-              continue;
-            }
-            if (action === 'rename') {
-              destPath = await findAvailableName(params.targetSessionId, destPath);
-            } else if (action === 'overwrite') {
-              overwriteTarget = true;
-              if (existing.kind === 'directory') {
-                await deletePathRecursive(params.targetSessionId, destPath);
-              }
-            }
-          }
-          internal.job.currentFile = name;
-          broadcastJob(internal, true);
-          await renamePath(params.sourceSessionId, srcPath, destPath, { overwrite: overwriteTarget });
-          internal.job.filesCompleted++;
-          broadcastJob(internal, true);
         }
-
-        internal.job.status = 'completed';
-        internal.job.speedBps = 0;
-        internal.job.etaSeconds = 0;
-        broadcastJob(internal, true);
-        return;
-      }
-
-      // Collect full recursive tree
-      const leaves: TransferLeaf[] = [];
-      for (const srcPath of params.sourcePaths) {
-        const name = path.posix.basename(srcPath);
-        let destRoot = joinSessionPath(params.targetSessionId, params.targetDir, name);
-        // Copy onto self -> automatically rename to avoid self-truncation
-        if (params.sourceSessionId === params.targetSessionId && destRoot === srcPath) {
-          destRoot = await findAvailableName(params.targetSessionId, destRoot);
-        }
-        await collectTree(params.sourceSessionId, srcPath, params.targetSessionId, destRoot, leaves);
-      }
-
-      const fileLeaves = leaves.filter((l) => !l.isDir);
-      internal.job.totalFiles = Math.max(1, fileLeaves.length);
-      internal.job.totalBytes = fileLeaves.reduce((acc, l) => acc + l.size, 0);
-      broadcastJob(internal, true);
-
-      for (const leaf of leaves) {
-        if (internal.abortController.signal.aborted) throw new Error('已取消传输');
-
-        if (leaf.isDir) {
-          await createDirectory(params.targetSessionId, leaf.targetPath);
-          continue;
-        }
-
-        let destPath = leaf.targetPath;
-        const existing = await statPath(params.targetSessionId, destPath);
+        let existing = await inspect(dst, dest);
+        let merge = false;
         if (existing) {
-          const action = await waitForConflictDecision(
-            internal,
-            leaf.sourcePath,
-            destPath,
-            leaf.size,
-            existing.size,
-            existing.mtime
+          const bothDirs = directory && existing.kind === 'directory';
+          const action = bothDirs && !root ? 'merge' : await waitForConflictDecision(
+            internal, source, dest, entry.size, existing.size, existing.mtime, bothDirs, nativeMove && bothDirs
           );
+          signal.throwIfAborted();
           if (action === 'skip') {
-            internal.job.bytesTransferred += leaf.size;
-            internal.job.filesCompleted++;
-            broadcastJob(internal, true);
-            continue;
+            job.skipped = (job.skipped ?? 0) + 1;
+            return;
           }
           if (action === 'rename') {
-            destPath = await findAvailableName(params.targetSessionId, destPath);
+            dest = await findAvailableName(dst, dest);
+            existing = null;
+          } else if (bothDirs) {
+            merge = action === 'merge' || !nativeMove;
+          } else if (directory || existing.kind !== 'file' || entry.kind !== 'file') {
+            throw new Error(`目标类型不兼容：${dest}`);
           }
         }
 
-        internal.job.currentFile = path.posix.basename(destPath);
-        broadcastJob(internal, true);
-
-        const rs = createSessionReadStream(params.sourceSessionId, leaf.sourcePath);
-        const ws = createSessionWriteStream(params.targetSessionId, destPath);
-        await streamFileTransfer(rs, ws, internal);
-        internal.job.filesCompleted++;
-        broadcastJob(internal, true);
-      }
-
-      if (params.mode === 'move') {
-        for (const srcPath of params.sourcePaths) {
-          await deletePathRecursive(params.sourceSessionId, srcPath);
+        job.currentFile = entry.name;
+        signal.throwIfAborted();
+        if (nativeMove && !merge) {
+          job.totalFiles++;
+          const backup = await publish(dst, source, dest, existing, signal);
+          if (backup) job.backups!.push(backup);
+          job.filesCompleted++;
+        } else if (directory) {
+          if (!existing) await createDirectory(dst, dest);
+          const { entries } = await listDirectory(src, source);
+          for (const child of entries) {
+            await transfer(child, joinSessionPath(dst, dest, child.name), false);
+          }
+          if (moving) directories.push(source);
+        } else {
+          if (entry.kind !== 'file') throw new Error(`不能跨目录复制符号链接：${source}`);
+          job.totalFiles++;
+          job.totalBytes += entry.size;
+          const digest = await stageFile(dst, dest, existing, entry.size,
+            () => createSessionReadStream(src, source), signal, bytes => {
+              job.bytesTransferred += bytes;
+              broadcastJob(internal, false);
+            });
+          if (moving) verified.push({ entry, destination: dest, digest });
+          job.filesCompleted++;
         }
+        broadcastJob(internal, true);
+      };
+
+      for (const source of params.sourcePaths) {
+        const entry = await inspect(src, source);
+        if (!entry) throw new Error(`源路径不存在：${source}`);
+        await transfer(entry, joinSessionPath(dst, params.targetDir, pathsFor(src).basename(source)), true);
       }
 
+      // Defer source deletion until the whole batch has copied successfully.
+      for (const { entry, destination, digest } of verified) {
+        const target = await inspect(dst, destination);
+        if (target?.kind !== 'file' || !unchanged(entry, await inspect(src, entry.path)) ||
+            await hashFile(dst, destination, signal) !== digest ||
+            await hashFile(src, entry.path, signal) !== digest ||
+            !unchanged(target, await inspect(dst, destination)) ||
+            !unchanged(entry, await inspect(src, entry.path))) {
+          throw new Error(`文件已变化，保留源文件：${entry.path}`);
+        }
+        signal.throwIfAborted();
+        await removeTransferEntry(src, entry.path);
+      }
+      for (const directory of directories) {
+        signal.throwIfAborted();
+        if ((await listDirectory(src, directory)).entries.length) continue;
+        signal.throwIfAborted();
+        await removeTransferEntry(src, directory, true);
+      }
+      signal.throwIfAborted();
       internal.job.status = 'completed';
-      internal.job.bytesTransferred = internal.job.totalBytes;
       internal.job.speedBps = 0;
       internal.job.etaSeconds = 0;
       broadcastJob(internal, true);
@@ -592,13 +499,19 @@ export function startUploadBatchJob(
     lastSpeedSampleBytes: 0,
   };
 
+  let expiry: NodeJS.Timeout | undefined;
   const cleanupTempFiles = () => {
+    clearTimeout(expiry);
+    internal.retryFn = undefined;
+    internal.retryMeta = undefined;
+    if (internal.job.status !== 'completed') internal.job.retryExpired = true;
     for (const f of params.files) {
       fs.promises.unlink(f.tempPath).catch(() => {});
     }
   };
 
   const run = async () => {
+    clearTimeout(expiry);
     try {
       internal.job.status = 'running';
       broadcastJob(internal, true);
@@ -622,7 +535,7 @@ export function startUploadBatchJob(
         const fileName = segments[segments.length - 1];
         let destPath = joinSessionPath(params.targetSessionId, currentDir, fileName);
 
-        const existing = await statPath(params.targetSessionId, destPath);
+        const existing = await inspect(params.targetSessionId, destPath);
         if (existing) {
           const action = await waitForConflictDecision(
             internal,
@@ -632,8 +545,9 @@ export function startUploadBatchJob(
             existing.size,
             existing.mtime
           );
+          internal.abortController.signal.throwIfAborted();
           if (action === 'skip') {
-            internal.job.bytesTransferred += file.size;
+            internal.job.skipped = (internal.job.skipped ?? 0) + 1;
             internal.job.filesCompleted++;
             broadcastJob(internal, true);
             continue;
@@ -646,15 +560,17 @@ export function startUploadBatchJob(
         internal.job.currentFile = file.relativePath;
         broadcastJob(internal, true);
 
-        const rs = fs.createReadStream(file.tempPath, { highWaterMark: 64 * 1024 });
-        const ws = createSessionWriteStream(params.targetSessionId, destPath);
-        await streamFileTransfer(rs, ws, internal);
+        await stageFile(params.targetSessionId, destPath, existing?.path === destPath ? existing : null,
+          file.size, () => fs.createReadStream(file.tempPath), internal.abortController.signal, bytes => {
+            internal.job.bytesTransferred += bytes;
+            broadcastJob(internal, false);
+          });
         internal.job.filesCompleted++;
         broadcastJob(internal, true);
       }
 
+      internal.abortController.signal.throwIfAborted();
       internal.job.status = 'completed';
-      internal.job.bytesTransferred = internal.job.totalBytes;
       internal.job.speedBps = 0;
       internal.job.etaSeconds = 0;
       broadcastJob(internal, true);
@@ -665,6 +581,12 @@ export function startUploadBatchJob(
       } else {
         internal.job.status = 'failed';
         internal.job.error = err instanceof Error ? err.message : '上传失败';
+      }
+      if (jobs.has(id)) {
+        expiry = setTimeout(() => {
+          cleanupTempFiles();
+          broadcastJob(internal, true);
+        }, UPLOAD_RETENTION).unref();
       }
       internal.job.speedBps = 0;
       internal.job.etaSeconds = null;
@@ -706,6 +628,7 @@ export function trackStreamDownloadJob(params: {
   totalFiles?: number;
 }): {
   job: TransferJob;
+  signal: AbortSignal;
   addBytes: (n: number) => void;
   complete: () => void;
   fail: (msg: string) => void;
@@ -747,11 +670,14 @@ export function trackStreamDownloadJob(params: {
 
   return {
     job: internal.job,
+    signal: internal.abortController.signal,
     addBytes: (n: number) => {
+      if (internal.job.status !== 'running') return;
       internal.job.bytesTransferred += n;
       broadcastJob(internal, false);
     },
     complete: () => {
+      if (internal.job.status !== 'running') return;
       internal.job.status = 'completed';
       internal.job.filesCompleted = internal.job.totalFiles;
       internal.job.speedBps = 0;
@@ -759,6 +685,7 @@ export function trackStreamDownloadJob(params: {
       broadcastJob(internal, true);
     },
     fail: (msg: string) => {
+      if (internal.job.status !== 'running') return;
       internal.job.status = 'failed';
       internal.job.error = msg;
       internal.job.speedBps = 0;

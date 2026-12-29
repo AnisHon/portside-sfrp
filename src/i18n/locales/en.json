@@ -420,6 +420,12 @@
   },
   "transferDrawer": {
     "conflictTitle": "File Already Exists at Destination",
+    "skipped": "Completed with {count} skipped",
+    "mergeFolder": "Folder {name} exists. Merge to keep unrelated files.",
+    "replaceFolder": "Folder {name} exists. Replacing it keeps the original folder as a backup.",
+    "mergeBtn": "Merge",
+    "replaceBtn": "Replace",
+    "backup": "Original folder saved at {file}",
     "conflictBody": "A file named {name} already exists in the target folder. Choose how to proceed:",
     "sourceSize": "Source File Size",
     "targetSize": "Existing Target Size",

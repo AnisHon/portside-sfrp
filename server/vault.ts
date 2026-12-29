@@ -32,20 +32,17 @@ function getMasterKey(): Buffer {
   }
 
   ensureConfigDir();
-  if (fs.existsSync(KEY_FILE)) {
-    try {
-      const hex = fs.readFileSync(KEY_FILE, 'utf8').trim();
-      if (/^[a-f0-9]{64}$/i.test(hex)) {
-        cachedMasterKey = Buffer.from(hex, 'hex');
-        return cachedMasterKey;
-      }
-    } catch {
-      // Fall through to regenerate
-    }
+  try {
+    const hex = fs.readFileSync(KEY_FILE, 'utf8').trim();
+    if (!/^[a-f0-9]{64}$/i.test(hex)) throw new Error('密钥文件损坏，请恢复 .vault.key');
+    cachedMasterKey = Buffer.from(hex, 'hex');
+    return cachedMasterKey;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
 
   const key = crypto.randomBytes(32);
-  fs.writeFileSync(KEY_FILE, key.toString('hex'), { mode: 0o600 });
+  fs.writeFileSync(KEY_FILE, key.toString('hex'), { mode: 0o600, flag: 'wx' });
   try {
     fs.chmodSync(KEY_FILE, 0o600);
   } catch {
@@ -81,27 +78,68 @@ export function decryptSecret(ciphertext?: string): string | undefined {
   }
 }
 
-function readRawConnections(): StoredConnection[] {
+const BACKUP = CONNECTIONS_FILE + '.bak';
+
+function readConfig(file: string): string | undefined {
   try {
-    if (!fs.existsSync(CONNECTIONS_FILE)) {
-      return [];
-    }
-    const raw = fs.readFileSync(CONNECTIONS_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    return fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    return undefined;
   }
+}
+
+function parseConfig(raw: string): StoredConnection[] | null {
+  try {
+    const data = JSON.parse(raw);
+    return Array.isArray(data) && data.every(item =>
+      item && ['id', 'name', 'host', 'username'].every(k => typeof item[k] === 'string') &&
+      Number.isInteger(item.port) && item.port > 0 && item.port <= 65535
+    ) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function atomicWrite(file: string, raw: string) {
+  const tmp = file + '.' + crypto.randomUUID() + '.tmp';
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, raw);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+function readRawConnections(): StoredConnection[] {
+  const raw = readConfig(CONNECTIONS_FILE);
+  if (raw !== undefined) {
+    const parsed = parseConfig(raw);
+    if (parsed) return parsed;
+  }
+  const backup = readConfig(BACKUP);
+  if (raw === undefined && backup === undefined) return [];
+  const restored = backup && parseConfig(backup);
+  if (!backup || !restored) throw new Error('连接配置损坏，请检查 connections.json 及其 .bak 备份');
+  if (raw !== undefined) atomicWrite(CONNECTIONS_FILE + '.corrupt-' + crypto.randomUUID(), raw);
+  atomicWrite(CONNECTIONS_FILE, backup);
+  return restored;
 }
 
 function writeRawConnections(list: StoredConnection[]): void {
   ensureConfigDir();
-  fs.writeFileSync(CONNECTIONS_FILE, JSON.stringify(list, null, 2), { mode: 0o600 });
-  try {
-    fs.chmodSync(CONNECTIONS_FILE, 0o600);
-  } catch {
-    // Ignore
-  }
+  const previous = readConfig(CONNECTIONS_FILE);
+  if (previous !== undefined && !parseConfig(previous)) throw new Error('连接配置损坏，已停止写入');
+  const next = JSON.stringify(list, null, 2);
+  if (!parseConfig(next)) throw new Error('连接配置格式错误');
+  atomicWrite(BACKUP, previous ?? next);
+  atomicWrite(CONNECTIONS_FILE, next);
 }
 
 function toPublicProfile(item: StoredConnection): ConnectionProfile {

@@ -92,7 +92,7 @@ export function TransferDrawer({
       case 'conflict':
         return t('transferDrawer.statusConflict');
       case 'completed':
-        return t('transferDrawer.statusCompleted');
+        return job.skipped ? t('transferDrawer.skipped', { count: job.skipped }) : t('transferDrawer.statusCompleted');
       case 'cancelled':
         return t('transferDrawer.statusCancelled');
       case 'failed':
@@ -119,7 +119,7 @@ export function TransferDrawer({
       {conflictJobs.length > 0 && (() => {
         const job = conflictJobs[0];
         const c = job.conflict!;
-        const applyAll = Boolean(applyToAllMap[job.id]);
+        const applyAll = !c.directories && Boolean(applyToAllMap[job.id]);
         return (
           <NativeWindow
             key={job.id}
@@ -137,7 +137,7 @@ export function TransferDrawer({
                 </div>
                 <div className="p-5 space-y-4 text-xs">
                   <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                    {t('transferDrawer.conflictBody', { name: c.fileName })}
+                    {t(c.directories ? (c.canReplace ? 'transferDrawer.replaceFolder' : 'transferDrawer.mergeFolder') : 'transferDrawer.conflictBody', { name: c.fileName })}
                   </p>
 
                   <div className="rounded-lg bg-slate-50 dark:bg-[#12151C] border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 font-mono tabular-nums text-[11.5px]">
@@ -155,7 +155,7 @@ export function TransferDrawer({
                     </div>
                   </div>
 
-                  <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                  {!c.directories && <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={applyAll}
@@ -165,9 +165,9 @@ export function TransferDrawer({
                       className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                     />
                     {t('transferDrawer.applyToAll')}
-                  </label>
+                  </label>}
 
-                  <div className="pt-2 flex items-center justify-end gap-2">
+                  <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => onResolveConflict(job.id, 'skip', applyAll)}
@@ -182,13 +182,21 @@ export function TransferDrawer({
                     >
                       {t('transferDrawer.keepBothBtn')}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onResolveConflict(job.id, 'overwrite', applyAll)}
-                      className="px-4 py-2 rounded-md bg-blue-600 text-white hover:bg-blue-700 font-medium cursor-pointer"
-                    >
-                      {t('transferDrawer.overwriteBtn')}
-                    </button>
+                    {c.directories && (
+                      <button type="button" className="px-3 py-2 rounded-md bg-blue-600 text-white"
+                        onClick={() => onResolveConflict(job.id, 'merge', false)}>
+                        {t('transferDrawer.mergeBtn')}
+                      </button>
+                    )}
+                    {(!c.directories || c.canReplace) && (
+                      <button
+                        type="button"
+                        onClick={() => onResolveConflict(job.id, 'overwrite', applyAll)}
+                        className="px-4 py-2 rounded-md bg-blue-600 text-white hover:bg-blue-700 font-medium cursor-pointer"
+                      >
+                        {t(c.directories ? 'transferDrawer.replaceBtn' : 'transferDrawer.overwriteBtn')}
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -319,7 +327,7 @@ export function TransferDrawer({
                 job.status === 'completed'
                   ? 100
                   : job.totalBytes > 0
-                    ? Math.min(100, Math.round((job.bytesTransferred / job.totalBytes) * 100))
+                    ? Math.min(99, Math.round((job.bytesTransferred / job.totalBytes) * 100))
                     : job.totalFiles > 0
                       ? Math.round((job.filesCompleted / job.totalFiles) * 100)
                       : 0;
@@ -331,6 +339,9 @@ export function TransferDrawer({
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <div className="truncate font-medium text-slate-900 dark:text-slate-100">
                         {job.label}
+                        {job.backups?.map(file => (
+                          <div className="text-xs break-all whitespace-normal select-text" key={file}>{t('transferDrawer.backup', { file })}</div>
+                        ))}
                         {job.currentFile && job.currentFile !== job.label && job.status === 'running' && (
                           <span className="ml-2 font-normal font-mono text-[11px] text-slate-500">
                             {job.currentFile}
@@ -396,17 +407,17 @@ export function TransferDrawer({
                     {job.status === 'failed' && (
                       <>
                         <XCircle size={15} className="text-red-500" />
-                        <button
+                        {job.kind !== 'download' && !job.retryExpired && <button
                           type="button"
                           onClick={() => onRetry(job.id)}
                           title={t('transferDrawer.retryTooltip')}
                           className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                         >
                           <RotateCcw size={13.5} />
-                        </button>
+                        </button>}
                       </>
                     )}
-                    {job.status === 'cancelled' && (
+                    {job.status === 'cancelled' && job.kind !== 'download' && !job.retryExpired && (
                       <button
                         type="button"
                         onClick={() => onRetry(job.id)}

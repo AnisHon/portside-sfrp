@@ -159,32 +159,31 @@ export function strictCanonicalMutationPath(sessionId: string, rawPath: string):
     throw new WriteLockError('安全拒绝：路径包含非法控制字符', 400, 'INVALID_PATH');
   }
 
-  const trimmed = rawPath.trim();
-
+  // Whitespace can be part of a POSIX filename. Never authorize a different sibling.
   // Never allow tilde expansion or shell variable patterns in mutating paths
-  if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+  if (rawPath === '~' || rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
     throw new WriteLockError('安全拒绝：禁止在删除或修改操作中使用未展开的 ~ 路径', 403, 'UNSAFE_PATH');
   }
 
   // Reject any explicit '..' or '.' segment to prevent traversal confusion
-  const rawSegments = trimmed.split(/[\\/]+/).filter(Boolean);
+  const rawSegments = rawPath.split(/[\\/]+/).filter(Boolean);
   if (rawSegments.includes('..') || rawSegments.includes('.')) {
     throw new WriteLockError('安全拒绝：禁止包含相对路径段 (. 或 ..)', 403, 'PATH_TRAVERSAL');
   }
 
   if (sessionId === 'local') {
-    if (!path.isAbsolute(trimmed)) {
-      throw new WriteLockError(`安全拒绝：仅允许绝对路径 (${trimmed})`, 403, 'NON_ABSOLUTE_PATH');
+    if (!path.isAbsolute(rawPath)) {
+      throw new WriteLockError(`安全拒绝：仅允许绝对路径 (${rawPath})`, 403, 'NON_ABSOLUTE_PATH');
     }
-    const normalized = path.resolve(trimmed);
+    const normalized = path.resolve(rawPath);
     return normalized;
   }
 
   // Remote SFTP is strictly POSIX
-  if (!trimmed.startsWith('/')) {
-    throw new WriteLockError(`安全拒绝：远程操作仅允许绝对路径 (${trimmed})`, 403, 'NON_ABSOLUTE_PATH');
+  if (!rawPath.startsWith('/')) {
+    throw new WriteLockError(`安全拒绝：远程操作仅允许绝对路径 (${rawPath})`, 403, 'NON_ABSOLUTE_PATH');
   }
-  const normalized = path.posix.normalize(trimmed);
+  const normalized = path.posix.normalize(rawPath);
   // Strip trailing slash except root '/'
   return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
 }
@@ -202,7 +201,7 @@ export function getProtectedDeleteReason(
     ? canonicalPath.slice(0, -1)
     : canonicalPath;
 
-  if (!norm || norm === '/' || norm === '\\') {
+  if (!norm || norm === '/' || norm === '\\' || (sessionId === 'local' && path.parse(norm).root === norm)) {
     return '禁止删除根目录 (/)';
   }
 

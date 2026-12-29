@@ -92,9 +92,11 @@ export interface FileProperties extends FileEntry {
   itemCount?: number;
 }
 
-export type ConflictAction = 'overwrite' | 'skip' | 'rename';
+export type ConflictAction = 'merge' | 'overwrite' | 'skip' | 'rename';
 
 export interface TransferConflict {
+  directories?: boolean;
+  canReplace?: boolean;
   sourcePath: string;
   targetPath: string;
   fileName: string;
@@ -124,6 +126,9 @@ export interface TransferJob {
   etaSeconds: number | null;
   error?: string;
   conflict?: TransferConflict;
+  retryExpired?: boolean;
+  skipped?: number;
+  backups?: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -144,7 +149,7 @@ export type OpenMode =
 export type LocaleCode = keyof typeof import('../i18n/languages.json');
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type RowDensity = 'comfortable' | 'compact';
-export type DefaultConflictPolicy = 'ask' | ConflictAction;
+export type DefaultConflictPolicy = 'ask' | Exclude<ConflictAction, 'merge'>;
 
 export type ShortcutActionId =
   | 'quickLook'

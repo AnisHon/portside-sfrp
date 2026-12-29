@@ -1311,7 +1311,7 @@ export async function listSubdirectories(
   return { baseDir: target, directories: dirs.slice(0, cap) };
 }
 
-export async function statPath(sessionId: string, targetPath: string): Promise<FileEntry | null> {
+export async function statPath(sessionId: string, targetPath: string, strict = false): Promise<FileEntry | null> {
   const resolved = resolvePathForSession(sessionId, targetPath);
   try {
     if (sessionId === LOCAL_SESSION_ID) {
@@ -1373,7 +1373,9 @@ export async function statPath(sessionId: string, targetPath: string): Promise<F
       symlinkTarget,
       symlinkIsDir
     );
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (strict && code !== 'ENOENT' && String(code) !== '2') throw error;
     return null;
   }
 }
@@ -1448,7 +1450,7 @@ export async function renamePath(
   sessionId: string,
   oldPath: string,
   newPath: string,
-  options?: { overwrite?: boolean }
+  options?: { overwrite?: boolean; transfer?: boolean }
 ): Promise<void> {
   const homeDir = getSessionInfo(sessionId)?.homeDir;
   const from = strictCanonicalMutationPath(sessionId, oldPath);
@@ -1486,6 +1488,7 @@ export async function renamePath(
     await sftpCall<void>((cb) => sftp.rename(from, to, cb));
     return;
   } catch (renameErr) {
+    if (options?.transfer) throw renameErr;
     // 3. Cross-mount / EXDEV fallback on remote host: execute remote native `mv` via SSH exec
     //    (strictly single-quoted, inside the already-verified ActiveWriteGrant — never streams through client!)
     const sess = sftpSessions.get(sessionId);
@@ -1600,6 +1603,19 @@ async function safeDeleteNode(
   await sftpCall<void>((cb) => sftp.unlink(canonical, cb));
 }
 
+// Never recurse during move cleanup. New children must survive even if they appeared mid-transfer.
+export async function removeTransferEntry(id: string, file: string, directory = false) {
+  const target = assertSafeToDeletePath(id, file, getSessionInfo(id)?.homeDir);
+  assertAuthorizedMutation('delete', id, target);
+  if (id === LOCAL_SESSION_ID) {
+    if (directory) await fs.promises.rmdir(target);
+    else await fs.promises.unlink(target);
+  } else {
+    const sftp = getSftp(id);
+    await sftpCall<void>(cb => directory ? sftp.rmdir(target, cb) : sftp.unlink(target, cb));
+  }
+}
+
 export async function deletePathRecursive(sessionId: string, targetPath: string): Promise<void> {
   const homeDir = getSessionInfo(sessionId)?.homeDir;
   const rootCanonical = assertSafeToDeletePath(sessionId, targetPath, homeDir);
@@ -1674,14 +1690,14 @@ export function createSessionReadStream(sessionId: string, filePath: string, opt
   return sftp.createReadStream(resolved, { highWaterMark: 64 * 1024, ...options });
 }
 
-export function createSessionWriteStream(sessionId: string, filePath: string): Writable {
+export function createSessionWriteStream(sessionId: string, filePath: string, exclusive = false, mode = 0o666): Writable {
   const canonical = strictCanonicalMutationPath(sessionId, filePath);
   assertAuthorizedMutation('write', sessionId, canonical);
   if (sessionId === LOCAL_SESSION_ID) {
-    return fs.createWriteStream(canonical, { highWaterMark: 64 * 1024 });
+    return fs.createWriteStream(canonical, { highWaterMark: 64 * 1024, mode, flags: exclusive ? 'wx' : 'w' });
   }
   const sftp = getSftp(sessionId);
-  return sftp.createWriteStream(canonical, { highWaterMark: 64 * 1024 });
+  return sftp.createWriteStream(canonical, { highWaterMark: 64 * 1024, mode, flags: exclusive ? 'wx' : 'w' });
 }
 
 function readStreamChunk(stream: Readable, maxBytes: number): Promise<Buffer> {

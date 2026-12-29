@@ -78,5 +78,9 @@ npm run build:desktop
 ## 4. GitHub Actions
 
 - 在 Actions 中选择 **Build and Release Electron → Run workflow**。按平台和架构筛选，ARM64 当前只支持 macOS。测试时可用 `fast` 降低 Windows 和 macOS 压缩等级，取消 `portable` 跳过 Windows 便携版，或开启 `mac_zip` 额外生成 ZIP。手动运行只上传构建产物。
-- 主分支的锁文件、补丁或打包配置变化时，工作流会预热依赖和 Electron 缓存。缓存未命中时用 `--dir` 生成未封装应用，跳过安装包制作。若同时推送标签，首次发布可能早于预热完成。
+- 主分支的锁文件、补丁或打包配置变化时，工作流仅为 x64 预热依赖和 Electron 缓存，避免与正式发布争用 macOS ARM64 运行器。缓存未命中时用 `--dir` 生成未封装应用，跳过安装包制作。若同时推送标签，首次发布可能早于预热完成。
 - 推送与 `package.json` 版本匹配的标签（例如 `v1.5.0`）后，工作流会核对一个 AppImage、两个 EXE 和两个 DMG，生成 `SHA256SUMS` 并发布。各平台的打包耗时和文件大小可在运行摘要中查看。
+
+### macOS ARM64 排队失败
+
+若 GitHub 注释显示运行器容量不足且任务未分配，在标签对应的 Actions 页面选择 Re-run failed jobs。确认 Linux AppImage、Windows 安装版与便携版、两种架构的 DMG 和 SHA256SUMS 均已发布。仅有 Git 标签不能视为发布成功。

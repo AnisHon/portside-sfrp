@@ -1,4 +1,6 @@
-import path from 'node:path';
+import { once } from 'node:events';
+import type { FileEntry } from '../../src/shared/types.ts';
+import { pathsFor } from '../transferFiles.ts';
 import { type Archiver, ZipArchive } from 'archiver';
 import type express from 'express';
 import { createArchiveEntryStream, listArchiveEntries, previewArchiveEntry } from '../archiveInspector.ts';
@@ -8,31 +10,50 @@ import {
   PREVIEW_LIMITS,
   statPath,
 } from '../sessionManager.ts';
-import { trackStreamDownloadJob } from '../transferManager.ts';
+import { cancelTransfer, trackStreamDownloadJob } from '../transferManager.ts';
 import { getErrorMessage } from './helpers.ts';
 
 function sanitizeDownloadFilename(name: string): string {
   return name.replace(/[\r\n"\\/]/g, '_') || 'download';
 }
 
-async function appendDirectoryToArchive(
-  archive: Archiver,
-  sessionId: string,
-  dirPath: string,
-  archivePrefix: string
-): Promise<void> {
-  const { entries } = await listDirectory(sessionId, dirPath);
-  if (entries.length === 0) {
-    archive.append('', { name: `${archivePrefix}/` });
-    return;
-  }
-  for (const entry of entries) {
-    const entryArcPath = `${archivePrefix}/${entry.name}`;
-    if (entry.kind === 'directory') {
-      await appendDirectoryToArchive(archive, sessionId, entry.path, entryArcPath);
-    } else if (entry.kind === 'file') {
-      const rs = createSessionReadStream(sessionId, entry.path);
-      archive.append(rs, { name: entryArcPath });
+function bindDownload(res: express.Response, tracker: ReturnType<typeof trackStreamDownloadJob>, stop: () => void) {
+  tracker.signal.addEventListener('abort', () => {
+    stop();
+    res.destroy();
+  }, { once: true });
+  res.once('finish', tracker.complete);
+  res.once('close', () => {
+    if (!res.writableFinished) cancelTransfer(tracker.job.id);
+  });
+  if (res.destroyed) cancelTransfer(tracker.job.id);
+}
+
+async function appendEntry(archive: Archiver, sessionId: string,
+  entry: FileEntry, name: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  if (entry.kind === 'directory') {
+    const { entries } = await listDirectory(sessionId, entry.path);
+    signal.throwIfAborted();
+    if (!entries.length) {
+      const next = once(archive, 'entry', { signal });
+      archive.append('', { name: name + '/' });
+      await next;
+    }
+    for (const child of entries) await appendEntry(archive, sessionId, child, name + '/' + child.name, signal);
+  } else if (entry.kind === 'file') {
+    // Only open one input at a time, including when the client is slow.
+    const input = createSessionReadStream(sessionId, entry.path);
+    const stop = () => input.destroy();
+    signal.addEventListener('abort', stop, { once: true });
+    input.once('error', err => archive.emit('error', err));
+    try {
+      const next = once(archive, 'entry', { signal });
+      archive.append(input, { name });
+      await next;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      input.destroy();
     }
   }
 }
@@ -211,6 +232,7 @@ export function registerDownloadRoutes(app: express.Express): void {
         res.setHeader('Content-Length', String(st.size));
       }
 
+      const rs = createSessionReadStream(sessionId, st.path);
       const tracker = asDownload
         ? trackStreamDownloadJob({
             sourceSessionId: sessionId,
@@ -220,16 +242,12 @@ export function registerDownloadRoutes(app: express.Express): void {
           })
         : null;
 
-      const rs = createSessionReadStream(sessionId, st.path);
+      if (tracker) bindDownload(res, tracker, () => rs.destroy());
+      else res.once('close', () => rs.destroy());
       rs.on('data', (chunk: Buffer) => tracker?.addBytes(chunk.length));
-      rs.once('end', () => tracker?.complete());
-      rs.once('error', (err) => {
+      rs.once('error', err => {
         tracker?.fail(err.message);
-        if (!res.headersSent) res.status(500).json({ error: err.message });
-        else res.end();
-      });
-      res.once('close', () => {
-        if (!res.writableEnded) rs.destroy();
+        res.destroy();
       });
       rs.pipe(res);
     } catch (err) {
@@ -246,7 +264,7 @@ export function registerDownloadRoutes(app: express.Express): void {
 
       const baseName =
         paths.length === 1
-          ? sanitizeDownloadFilename(path.posix.basename(paths[0]))
+          ? sanitizeDownloadFilename(pathsFor(sessionId).basename(paths[0]))
           : `portside-bundle-${paths.length}`;
       const zipName = `${baseName}.zip`;
 
@@ -266,27 +284,31 @@ export function registerDownloadRoutes(app: express.Express): void {
       });
 
       const archive = new ZipArchive({ zlib: { level: 5 } });
+      const stop = () => {
+        archive.abort();
+        archive.destroy();
+      };
+      const fail = (err: unknown) => {
+        if (tracker.job.status !== 'running') return;
+        tracker.fail(getErrorMessage(err));
+        stop();
+        res.destroy();
+      };
+      bindDownload(res, tracker, stop);
       archive.on('data', (chunk: Buffer) => tracker.addBytes(chunk.length));
-      archive.once('end', () => tracker.complete());
-      archive.once('error', (err: Error) => {
-        tracker.fail(err.message);
-        if (!res.headersSent) res.status(500).json({ error: err.message });
-        else res.end();
-      });
+      archive.on('error', fail);
       archive.pipe(res);
-
-      for (const p of paths) {
-        const st = await statPath(sessionId, p);
-        if (!st) continue;
-        if (st.kind === 'directory') {
-          await appendDirectoryToArchive(archive, sessionId, st.path, st.name);
-        } else if (st.kind === 'file') {
-          const rs = createSessionReadStream(sessionId, st.path);
-          archive.append(rs, { name: st.name });
+      try {
+        for (const p of paths) {
+          tracker.signal.throwIfAborted();
+          const st = await statPath(sessionId, p, true);
+          if (!st) throw new Error('文件不存在');
+          await appendEntry(archive, sessionId, st, st.name, tracker.signal);
         }
+        await archive.finalize();
+      } catch (err) {
+        fail(err);
       }
-
-      await archive.finalize();
     } catch (err) {
       if (!res.headersSent) res.status(400).json({ error: getErrorMessage(err) });
     }

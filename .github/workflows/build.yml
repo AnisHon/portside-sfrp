@@ -61,6 +61,7 @@ jobs:
         shell: bash
         env:
           ARCH: ${{ inputs.arch || 'all' }}
+          WARM_ONLY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           PLATFORM: ${{ inputs.platform || 'all' }}
         run: |
           MATRIX='[
@@ -91,8 +92,9 @@ jobs:
           ]'
 
           MATRIX=$(echo "$MATRIX" | jq -c \
-            --arg platform "$PLATFORM" --arg arch "$ARCH" \
+            --arg warm "$WARM_ONLY" --arg platform "$PLATFORM" --arg arch "$ARCH" \
             '{include: map(select(
+              ($warm != "true" or .arch != "arm64") and
               ($platform == "all" or .platform == $platform) and
               ($arch == "all" or .arch == $arch)
             ))}')

@@ -420,6 +420,12 @@
   },
   "transferDrawer": {
     "conflictTitle": "目标位置已存在同名文件",
+    "skipped": "已完成，跳过 {count} 项",
+    "mergeFolder": "目录 {name} 已存在。合并会保留目标中的其他文件。",
+    "replaceFolder": "目录 {name} 已存在。替换会将原目录另存为备份。",
+    "mergeBtn": "合并",
+    "replaceBtn": "替换",
+    "backup": "原目录已备份到 {file}",
     "conflictBody": "文件 {name} 已存在于目标目录，请选择处理方式：",
     "sourceSize": "源文件大小",
     "targetSize": "目标现有大小",

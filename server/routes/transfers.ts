@@ -1,6 +1,5 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { createUploadDirectory } from '../uploadStorage.ts';
 import type express from 'express';
 import multer from 'multer';
 import {
@@ -23,15 +22,8 @@ import {
 import type { ConflictAction } from '../../src/shared/types.ts';
 import { sendRouteError, extractGrantToken } from './helpers.ts';
 
-const UPLOAD_TMP_DIR = path.join(os.tmpdir(), 'portside-uploads');
-try {
-  fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
-} catch {
-  // Fallback if tmpdir creation is restricted at module load time
-}
-
 const upload = multer({
-  dest: UPLOAD_TMP_DIR,
+  dest: createUploadDirectory(),
   limits: {
     fileSize: 2 * 1024 * 1024 * 1024, // 2GB per file
     files: 500,
@@ -95,7 +87,7 @@ export function registerTransferRoutes(app: express.Express): void {
           targetSessionId,
           targetDir: canonicalTargetDir,
           mode: op,
-          conflictPolicy,
+          conflictPolicy: conflictPolicy && ['overwrite', 'skip', 'rename'].includes(conflictPolicy) ? conflictPolicy : undefined,
         },
         grant
       );
@@ -190,7 +182,7 @@ export function registerTransferRoutes(app: express.Express): void {
 
   app.post('/api/transfers/:id/resolve', (req, res) => {
     const { action, applyToAll } = req.body as { action: ConflictAction; applyToAll?: boolean };
-    if (!['overwrite', 'skip', 'rename'].includes(action)) {
+    if (!['overwrite', 'skip', 'rename', 'merge'].includes(action)) {
       return res.status(400).json({ error: '无效的冲突处理动作' });
     }
     const ok = resolveTransferConflict(req.params.id, action, Boolean(applyToAll));
