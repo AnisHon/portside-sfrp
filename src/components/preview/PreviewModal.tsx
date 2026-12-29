@@ -76,6 +76,8 @@ export function PreviewModal({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const desktop = globalThis.window.portsideDesktop;
+  const [external, setExternal] = useState<{ id: string; original: string } | null>(null);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -187,25 +189,52 @@ export function PreviewModal({
   const isEditableEditor = activeMode === 'editor' && data?.policy === 'load' && Boolean(data?.editable) && !data?.chunked;
   const dirty = isEditableEditor && draft !== (data?.content ?? '');
 
+  const editOutside = async () => {
+    if (!desktop) return;
+    setSaving(true);
+    try {
+      if (!external) {
+        setExternal({ id: await desktop.edit(draft), original: draft });
+      } else if (draft === external.original || window.confirm(t('previewModal.replaceDraft'))) {
+        setDraft(await desktop.readEdit(external.id));
+        setExternal(null);
+      }
+    } catch {
+      onNotify(t('previewModal.externalError'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = useCallback(async () => {
     setSaving(true);
     try {
+      let original = data?.content ?? '';
+      if (sessionId !== 'local') {
+        const current = await api.previewFile(sessionId, entry.path, 'editor', true);
+        if (!current.editable || current.chunked || typeof current.content !== 'string') throw new Error('EDIT_CONFLICT');
+        if (current.content !== original) {
+          if (!window.confirm(t('previewModal.remoteChanged'))) return;
+          original = current.content;
+        }
+      }
       const token = await onRequestWriteAuth({
         operation: 'write',
         sessionId,
         paths: [entry.path],
       });
       if (!token) return;
-      await api.writeTextFile(sessionId, entry.path, draft, token);
+      await api.writeTextFile(sessionId, entry.path, draft, token, original);
       setData((prev) => (prev ? { ...prev, content: draft, size: new Blob([draft]).size } : prev));
       onSaved();
       onNotify(t('toast.fileSaved', { name: entry.name }));
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : t('toast.fileSaveFailed'), 'error');
+      onNotify(err instanceof Error && err.message === 'EDIT_CONFLICT' ? t('previewModal.editConflict')
+        : err instanceof Error ? err.message : t('toast.fileSaveFailed'), 'error');
     } finally {
       setSaving(false);
     }
-  }, [sessionId, entry.path, entry.name, draft, onSaved, onNotify, onRequestWriteAuth, t]);
+  }, [sessionId, entry.path, entry.name, data?.content, window, draft, onSaved, onNotify, onRequestWriteAuth, t]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -388,6 +417,12 @@ export function PreviewModal({
               </button>
             )}
 
+            {isEditableEditor && desktop && sessionId !== 'local' && (
+              <button type="button" disabled={saving || loading} onClick={() => void editOutside()}
+                className="h-7 px-3 text-xs rounded-md border border-slate-400 whitespace-nowrap">
+                {t(external ? 'previewModal.importDraft' : 'previewModal.externalEdit')}
+              </button>
+            )}
             {isEditableEditor && (
               <button
                 type="button"

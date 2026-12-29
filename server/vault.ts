@@ -1,3 +1,4 @@
+import { parseProfiles } from '../src/shared/profiles.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,6 +23,11 @@ function ensureConfigDir(): void {
   }
 }
 
+export function unlockDesktopVault(hex: string) {
+  if (!/^[a-f0-9]{64}$/i.test(hex)) throw new Error('Invalid key');
+  cachedMasterKey = Buffer.from(hex, 'hex');
+}
+
 function getMasterKey(): Buffer {
   if (cachedMasterKey) return cachedMasterKey;
 
@@ -34,6 +40,7 @@ function getMasterKey(): Buffer {
   ensureConfigDir();
   try {
     const hex = fs.readFileSync(KEY_FILE, 'utf8').trim();
+    if (hex.startsWith('os1:')) throw new Error('请使用已解锁系统钥匙串的桌面端读取凭据');
     if (!/^[a-f0-9]{64}$/i.test(hex)) throw new Error('密钥文件损坏，请恢复 .vault.key');
     cachedMasterKey = Buffer.from(hex, 'hex');
     return cachedMasterKey;
@@ -146,6 +153,8 @@ function toPublicProfile(item: StoredConnection): ConnectionProfile {
   return {
     id: item.id,
     name: item.name,
+    group: item.group,
+    favorite: item.favorite,
     host: item.host,
     port: item.port,
     username: item.username,
@@ -213,6 +222,8 @@ export function saveConnection(payload: ConnectionPayload): ConnectionProfile {
 
   const record: StoredConnection = {
     id,
+    group: typeof payload.group === 'string' ? payload.group.trim().slice(0, 64) : existing?.group,
+    favorite: typeof payload.favorite === 'boolean' ? payload.favorite : existing?.favorite,
     name: payload.name.trim() || `${payload.username}@${payload.host}`,
     host: payload.host.trim(),
     port: Number.isInteger(payload.port) && payload.port >= 1 && payload.port <= 65535 ? payload.port : 22,
@@ -245,4 +256,16 @@ export function deleteSavedConnection(id: string): boolean {
   if (next.length === list.length) return false;
   writeRawConnections(next);
   return true;
+}
+
+export function importProfiles(raw: unknown) {
+  const incoming = parseProfiles(raw);
+  const list = readRawConnections();
+  const count = list.length;
+  for (const item of incoming) {
+    if (list.some(p => p.host === item.host && p.port === item.port && p.username === item.username && p.name === item.name)) continue;
+    list.push({ ...item, id: 'conn-' + crypto.randomUUID(), source: 'saved', createdAt: Date.now(), updatedAt: Date.now() });
+  }
+  if (list.length > count) writeRawConnections(list);
+  return list.map(toPublicProfile);
 }

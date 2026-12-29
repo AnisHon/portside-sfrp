@@ -4,8 +4,9 @@ import { pipeline } from 'node:stream/promises';
 import { Transform, type Readable } from 'node:stream';
 import type { FileEntry } from '../src/shared/types.ts';
 import { pathsFor, transferStorage } from './transferStorage.ts';
+import { assertAuthorizedMutation, editArtifact, getActiveWriteGrant } from './safetyLock.ts';
+
 export { pathsFor } from './transferStorage.ts';
-import { assertAuthorizedMutation } from './safetyLock.ts';
 
 export const inspect = (id: string, file: string) => transferStorage(id).stat(file);
 
@@ -48,7 +49,8 @@ export async function publish(id: string, from: string, to: string, existing: Fi
     }
   }
   signal.throwIfAborted();
-  const backup = pathsFor(id).join(pathsFor(id).dirname(to), '.portside-backup-' + crypto.randomUUID());
+  const backup = getActiveWriteGrant()?.operation === 'write' ? editArtifact(id, to, true)
+    : pathsFor(id).join(pathsFor(id).dirname(to), '.portside-backup-' + crypto.randomUUID());
   await storage.rename(to, backup);
   try {
     await storage.rename(from, to);
@@ -84,7 +86,7 @@ export interface StageControl {
 
 export async function stageFile(id: string, destination: string, existing: FileEntry | null,
   size: number, open: (start?: number, end?: number) => Readable, signal: AbortSignal,
-  progress: (bytes: number) => void, control?: StageControl) {
+  progress: (bytes: number) => void, control?: StageControl, expectedHash?: string) {
   if (existing && existing.kind !== 'file') throw new Error(`无法用文件覆盖目录或链接：${destination}`);
   const storage = transferStorage(id);
   const paths = storage.paths;
@@ -92,7 +94,7 @@ export async function stageFile(id: string, destination: string, existing: FileE
   const hash = crypto.createHash('sha256');
   let written = 0;
   let created = false;
-  let tmp = paths.join(dir, '.portside-' + crypto.randomUUID() + '.part');
+  let tmp = getActiveWriteGrant()?.operation === 'write' ? editArtifact(id, destination) : paths.join(dir, '.portside-' + crypto.randomUUID() + '.part');
   signal.throwIfAborted();
   const point = control?.previous;
   if (control && point && point.source === control.source && point.destination === destination &&
@@ -152,6 +154,7 @@ export async function stageFile(id: string, destination: string, existing: FileE
       if (await hashFile(id, tmp, signal, control?.wait) !== expected) throw new Error('SHA-256 校验失败');
       await control?.wait();
       if (!unchanged(staged, await storage.stat(tmp))) throw new Error('临时文件已变化，已停止替换');
+      if (expectedHash && (await hashFile(id, destination, signal)) !== expectedHash) throw new Error('EDIT_CONFLICT');
       await publish(id, tmp, destination, existing, signal, true);
       control?.save();
       return expected;

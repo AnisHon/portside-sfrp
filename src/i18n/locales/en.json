@@ -24,6 +24,10 @@
     "requestFailed": "Request failed ({status})"
   },
   "sidebar": {
+    "importProfiles": "Import connections",
+    "exportProfiles": "Export without credentials or SSH options",
+    "imported": "Imported {count} connections",
+    "importError": "Invalid or unreadable connection file",
     "newConnection": "New",
     "newConnectionTooltip": "New SSH Connection",
     "activeServers": "Active Connections",
@@ -244,6 +248,8 @@
     "folderTag": "Folder"
   },
   "connectionModal": {
+    "favorite": "Favorite",
+    "group": "Group (optional)",
     "editTitle": "Edit SSH Connection",
     "newTitle": "New SSH / SFTP Connection",
     "nameLabel": "Connection Name",
@@ -296,6 +302,12 @@
     "trustAndContinueBtn": "Trust & Continue"
   },
   "previewModal": {
+    "externalEdit": "Edit externally",
+    "importDraft": "Read edited draft",
+    "replaceDraft": "Replace your current draft with the edited file?",
+    "externalError": "Unable to open or read the UTF-8 draft.",
+    "remoteChanged": "The remote file has changed. Overwrite it with your draft after authorization? Cancel to keep both unchanged.",
+    "editConflict": "Remote file changed. Your draft is still open. Check again before saving.",
     "unsaved": "Unsaved",
     "openWithLabel": "Open With",
     "extDefaultActive": ".{ext} Default",
@@ -466,6 +478,8 @@
     "cancelTooltip": "Cancel transfer"
   },
   "settingsModal": {
+    "restoreWorkspace": "Restore tabs and pane layout on startup",
+    "automaticUpdates": "Check for updates on startup and ask before downloading",
     "title": "Preferences",
     "navGeneral": "General",
     "navBehavior": "Files & Transfers",

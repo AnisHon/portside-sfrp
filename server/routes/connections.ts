@@ -3,6 +3,7 @@ import { getFileOpenPreferences, saveFileOpenPreferences } from '../preferences.
 import type express from 'express';
 import { parseSshConfig } from '../sshConfigParser.ts';
 import {
+  importProfiles,
   deleteSavedConnection,
   listSavedConnections,
   saveConnection,
@@ -19,6 +20,14 @@ export function registerConnectionRoutes(app: express.Express): void {
       res.json({ saved, sshConfig });
     } catch (err) {
       res.status(500).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/connections/import', (req, res) => {
+    try {
+      res.json(importProfiles(req.body));
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
     }
   });
 

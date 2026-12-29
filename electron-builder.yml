@@ -3,6 +3,11 @@ productName: Portside SFTP
 icon: public/icon.png
 copyright: Copyright © 2026 Portside SFTP
 
+publish:
+  provider: github
+  owner: AnisHon
+  repo: portside-sfrp
+
 compression: normal
 removePackageScripts: true
 removePackageKeywords: true

@@ -10,6 +10,8 @@ export const transferRanges = {
 } as const;
 
 export const defaultPreferences = {
+  restoreWorkspace: true,
+  automaticUpdates: false,
   extensionMap: {
     md: 'markdown',
     markdown: 'markdown',

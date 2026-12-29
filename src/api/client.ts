@@ -69,6 +69,10 @@ export const api = {
     return requestJson('/api/connections');
   },
 
+  importProfiles(data: unknown): Promise<ConnectionProfile[]> {
+    return requestJson('/api/connections/import', { method: 'POST', body: JSON.stringify(data) });
+  },
+
   saveConnection(payload: ConnectionPayload): Promise<ConnectionProfile> {
     return requestJson('/api/connections', {
       method: 'POST',
@@ -239,16 +243,20 @@ export const api = {
     return requestJson('/api/safety/revoke-all', { method: 'POST' });
   },
 
-  writeTextFile(
+  async writeTextFile(
     sessionId: string,
     targetPath: string,
     content: string,
-    grantToken: string
+    grantToken: string,
+    original: string
   ): Promise<{ ok: boolean }> {
+    const expectedHash = sessionId === 'local' ? undefined : Array.from(new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original))
+    ), byte => byte.toString(16).padStart(2, '0')).join('');
     return requestJson('/api/fs/write-text', {
       method: 'POST',
       headers: grantHeaders(grantToken),
-      body: JSON.stringify({ sessionId, path: targetPath, content }),
+      body: JSON.stringify({ sessionId, path: targetPath, content, expectedHash }),
     });
   },
 

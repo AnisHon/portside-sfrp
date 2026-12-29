@@ -24,6 +24,10 @@
     "requestFailed": "请求失败（{status}）"
   },
   "sidebar": {
+    "importProfiles": "导入连接",
+    "exportProfiles": "导出连接（不含凭据与 SSH 选项）",
+    "imported": "已导入 {count} 个连接",
+    "importError": "连接文件无效或无法读取",
     "newConnection": "新建连接",
     "newConnectionTooltip": "新建 SSH 连接",
     "activeServers": "已连接服务器",
@@ -244,6 +248,8 @@
     "folderTag": "文件夹"
   },
   "connectionModal": {
+    "favorite": "收藏",
+    "group": "分组（可选）",
     "editTitle": "编辑 SSH 连接",
     "newTitle": "新建 SSH / SFTP 连接",
     "nameLabel": "连接名称",
@@ -296,6 +302,12 @@
     "trustAndContinueBtn": "信任并继续"
   },
   "previewModal": {
+    "externalEdit": "外部编辑",
+    "importDraft": "读取外部草稿",
+    "replaceDraft": "用外部文件替换当前草稿？",
+    "externalError": "无法打开或读取 UTF-8 草稿。",
+    "remoteChanged": "远端文件已变化。继续授权并用草稿覆盖？取消会保留远端文件和当前草稿。",
+    "editConflict": "远端文件发生变化，草稿已保留，请重新确认后再保存。",
     "unsaved": "未保存",
     "openWithLabel": "打开方式",
     "extDefaultActive": ".{ext} 默认",
@@ -466,6 +478,8 @@
     "cancelTooltip": "取消传输"
   },
   "settingsModal": {
+    "restoreWorkspace": "启动时恢复标签页与面板布局",
+    "automaticUpdates": "启动时检查更新，下载前询问",
     "title": "偏好设置",
     "navGeneral": "通用",
     "navBehavior": "文件与传输",

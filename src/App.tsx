@@ -1,4 +1,8 @@
-import { reconnectDelay } from './shared/connectionPolicy';
+import { makeTab, restoreLayout, snapshotLayout } from './components/workspace/layout';
+import { useActivity } from './components/workspace/useActivity';
+import { usePreviewWindows } from './components/preview/usePreviewWindows';
+import { useSettingsWindow } from './components/settings/useSettingsWindow';
+import { useReconnect } from './components/connections/useReconnect';
 import { translator } from './i18n/messages';
 import { defaultPreferences } from './shared/preferences';
 import { NativeWindow } from './components/common/NativeWindow';
@@ -11,7 +15,6 @@ import { HostKeyModal } from './components/connections/HostKeyModal';
 import type { MediaPlaybackSnapshot } from './components/preview/MediaPlayer';
 import { PropertiesModal } from './components/workspace/PropertiesModal';
 import { QuickLookPanel } from './components/preview/QuickLookPanel';
-import type { SettingsSection } from './components/settings/SettingsModal';
 import { NamePromptModal } from './components/workspace/NamePromptModal';
 import { Sidebar } from './components/workspace/Sidebar';
 import { TabBar, type WorkspaceTab } from './components/workspace/TabBar';
@@ -19,7 +22,6 @@ import { TransferDrawer } from './components/workspace/TransferDrawer';
 import { SafetyStatusModal, WriteAuthModal } from './components/safety/WriteAuthModal';
 import { useI18n } from './i18n';
 import type {
-  BackgroundMediaState,
   ConflictAction,
   ConnectionPayload,
   ConnectionProfile,
@@ -31,11 +33,9 @@ import type {
   SafetyStatusResponse,
   SandboxStatus,
   SearchJob,
-  SearchResultEntry,
   SessionInfo,
   SystemInfo,
   ThemeMode,
-  TransferJob,
 } from './shared/types';
 import { recordDuration } from './utils/diagnostics';
 import { getParentPath, resolveEffectiveOpenMode } from './utils/format';
@@ -60,25 +60,6 @@ function normalizePath(p: string): string {
   if (!p) return '/';
   const u = p.replace(/\\/g, '/');
   return u === '/' ? '/' : u.replace(/\/+$/, '');
-}
-
-function makeTab(
-  sessionId: string,
-  initialPath: string,
-  defaults?: { viewMode?: 'list' | 'grid'; showHidden?: boolean }
-): WorkspaceTab {
-  return {
-    id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    sessionId,
-    path: initialPath,
-    history: [initialPath],
-    historyIndex: 0,
-    viewMode: defaults?.viewMode ?? defaultPreferences.defaultViewMode,
-    showHidden: Boolean(defaults?.showHidden),
-    sortField: 'name',
-    sortDirection: 'asc',
-    searchQuery: '',
-  };
 }
 
 export default function App() {
@@ -132,20 +113,8 @@ export default function App() {
     challenge: HostKeyChallenge;
     busy: boolean;
   } | null>(null);
-  const [previews, setPreviews] = useState<Array<{
-    id: string;
-    focus: number;
-    sessionId: string;
-    entry: FileEntry;
-    mode: OpenMode;
-    initialMediaState?: Partial<MediaPlaybackSnapshot> | null;
-  }>>([]);
-  const previewBlocking = !window.portsideDesktop && previews.length > 0;
-  const [quickLookTarget, setQuickLookTarget] = useState<{
-    sessionId: string;
-    entry: FileEntry;
-  } | null>(null);
-  const [backgroundMedia, setBackgroundMedia] = useState<BackgroundMediaState | null>(null);
+  const { previews, setPreviews, previewBlocking, quickLookTarget, setQuickLookTarget,
+    backgroundMedia, setBackgroundMedia } = usePreviewWindows();
   const [preferences, setPreferences] = useState<FileOpenPreferences>(() => {
     let initialTheme: ThemeMode = 'system';
     try {
@@ -158,13 +127,6 @@ export default function App() {
     }
     return { ...defaultPreferences, theme: initialTheme };
   });
-  const [settingsModal, setSettingsModal] = useState<{
-    open: boolean;
-    component?: typeof import('./components/settings/SettingsModal').SettingsModal;
-    initialSection: SettingsSection;
-    started: number;
-  }>({ open: false, initialSection: 'general', started: 0 });
-  const SettingsModal = settingsModal.component;
   const [propertiesTarget, setPropertiesTarget] = useState<{
     sessionId: string;
     entries: FileEntry[];
@@ -186,14 +148,8 @@ export default function App() {
   } | null>(null);
 
   // Transfers, Searches & Notifications
-  const [transfers, setTransfers] = useState<TransferJob[]>([]);
-  const [searchJobs, setSearchJobs] = useState<SearchJob[]>([]);
   const [transfersExpanded, setTransfersExpanded] = useState(true);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const searchMatchListenersRef = useRef<Map<string, Set<(matches: SearchResultEntry[]) => void>>>(
-    new Map()
-  );
-
   // Track OS dark-mode preference
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -240,16 +196,7 @@ export default function App() {
     }, 3600);
   }, []);
 
-  // Load the small settings chunk before creating the portal, avoiding a fallback-only first commit.
-  const openSettings = useCallback(async (initialSection: SettingsSection) => {
-    const started = performance.now();
-    try {
-      const { SettingsModal: component } = await import('./components/settings/SettingsModal');
-      setSettingsModal({ open: true, component, initialSection, started });
-    } catch {
-      notify(t('settingsModal.loadError'), 'error');
-    }
-  }, [notify, t]);
+  const { settingsModal, setSettingsModal, SettingsModal, openSettings } = useSettingsWindow(notify);
 
   const refreshSafetyStatus = useCallback(() => {
     api
@@ -307,28 +254,50 @@ export default function App() {
         setLocale(prefs.locale);
       }
     }
-    return { sys, sessList, prefs };
+    return { sys, sessList, prefs, conns };
   }, [setLocale]);
 
+  const [layoutReady, setLayoutReady] = useState(false);
   // Initial bootstrap
   useEffect(() => {
-    refreshMetadata()
-      .then(({ sys, prefs }) => {
+    let disposed = false;
+    Promise.all([refreshMetadata(), window.portsideDesktop?.workspace().catch(() => null)])
+      .then(([{ sys, prefs, sessList, conns }, layout]) => {
+        if (disposed) return;
+        const saved = prefs?.restoreWorkspace === false ? null : restoreLayout(layout, [...conns.saved, ...conns.sshConfig], sessList);
         const defaults = {
           viewMode: prefs?.defaultViewMode ?? defaultPreferences.defaultViewMode,
           showHidden: Boolean(prefs?.defaultShowHidden),
         };
         const initial = makeTab('local', sys.homedir, defaults);
-        setSplitEnabled(prefs?.startSplit ?? defaultPreferences.startSplit);
+        setSplitEnabled(saved?.split ?? prefs?.startSplit ?? defaultPreferences.startSplit);
         setTransfersExpanded(prefs?.expandTransfers ?? defaultPreferences.expandTransfers);
-        setTabs([initial]);
-        setActiveTabId(initial.id);
-        setSecondaryTab(makeTab('local', sys.homedir, defaults));
+        setTabs(saved?.tabs ?? [initial]);
+        setActiveTabId(saved?.active ?? initial.id);
+        setSecondaryTab(saved?.secondary ?? makeTab('local', sys.homedir, defaults));
+        setLayoutReady(true);
       })
       .catch((err) => {
         notify(err instanceof Error ? err.message : t('toast.initFailed'), 'error');
       });
+    return () => { disposed = true; };
   }, [refreshMetadata, notify]);
+
+  useEffect(() => {
+    if (!layoutReady || !window.portsideDesktop) return;
+    if (preferences.restoreWorkspace === false) {
+      window.portsideDesktop.saveWorkspace({ version: 1, tabs: [] });
+      return;
+    }
+    const save = () => window.portsideDesktop?.saveWorkspace(
+      snapshotLayout(tabs, activeTabId, secondaryTab, splitEnabled, sessions));
+    const timer = setTimeout(save, 220);
+    window.addEventListener('pagehide', save);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pagehide', save);
+    };
+  }, [layoutReady, preferences.restoreWorkspace, tabs, activeTabId, secondaryTab, splitEnabled, sessions]);
 
   // Subscribe to SSE session lifecycle events (automatic disconnect detection & in-place reconnect)
   useEffect(() => {
@@ -386,115 +355,8 @@ export default function App() {
     return () => es.close();
   }, [notify, t]);
 
-  // Subscribe to SSE transfer updates
-  useEffect(() => {
-    const es = new EventSource('/api/transfers/events');
-    es.addEventListener('snapshot', (e) => {
-      try {
-        const list = JSON.parse((e as MessageEvent).data) as TransferJob[];
-        setTransfers(list);
-      } catch {
-        // Ignore parse error
-      }
-    });
-    es.addEventListener('update', (e) => {
-      try {
-        const job = JSON.parse((e as MessageEvent).data) as TransferJob;
-        setTransfers((prev) => {
-          const idx = prev.findIndex((item) => item.id === job.id);
-          if (idx >= 0) {
-            const next = [...prev];
-            next[idx] = job;
-            return next;
-          }
-          return [job, ...prev];
-        });
-        if (
-          job.status === 'completed' ||
-          ((job.status === 'cancelled' || job.status === 'failed') && job.filesCompleted > 0)
-        ) {
-          setRefreshTick((t) => t + 1);
-        }
-        if (
-          job.status === 'completed' ||
-          job.status === 'cancelled' ||
-          job.status === 'failed' ||
-          job.status === 'running'
-        ) {
-          refreshSafetyStatus();
-        }
-      } catch {
-        // Ignore parse error
-      }
-    });
-    return () => es.close();
-  }, [refreshSafetyStatus]);
-
-  // Subscribe to SSE recursive search updates & streaming match batches
-  useEffect(() => {
-    const es = new EventSource('/api/search/events');
-    es.addEventListener('snapshot', (e) => {
-      try {
-        const list = JSON.parse((e as MessageEvent).data) as SearchJob[];
-        setSearchJobs(list);
-      } catch {
-        // Ignore parse error
-      }
-    });
-    es.addEventListener('update', (e) => {
-      try {
-        const job = JSON.parse((e as MessageEvent).data) as SearchJob;
-        setSearchJobs((prev) => {
-          const idx = prev.findIndex((item) => item.id === job.id);
-          if (idx >= 0) {
-            const next = [...prev];
-            next[idx] = job;
-            return next;
-          }
-          return [job, ...prev];
-        });
-      } catch {
-        // Ignore parse error
-      }
-    });
-    es.addEventListener('matches', (e) => {
-      try {
-        const payload = JSON.parse((e as MessageEvent).data) as {
-          jobId: string;
-          matches: SearchResultEntry[];
-        };
-        const listeners = searchMatchListenersRef.current.get(payload.jobId);
-        if (listeners) {
-          for (const cb of listeners) {
-            cb(payload.matches);
-          }
-        }
-      } catch {
-        // Ignore parse error
-      }
-    });
-    return () => es.close();
-  }, []);
-
-  const registerSearchMatchListener = useCallback(
-    (jobId: string, cb: (matches: SearchResultEntry[]) => void) => {
-      let set = searchMatchListenersRef.current.get(jobId);
-      if (!set) {
-        set = new Set();
-        searchMatchListenersRef.current.set(jobId, set);
-      }
-      set.add(cb);
-      return () => {
-        const current = searchMatchListenersRef.current.get(jobId);
-        if (!current) return;
-        current.delete(cb);
-        if (current.size === 0) {
-          searchMatchListenersRef.current.delete(jobId);
-        }
-      };
-    },
-    []
-  );
+  const { transfers, searchJobs, setSearchJobs, registerSearchMatchListener } =
+    useActivity(setRefreshTick, refreshSafetyStatus);
 
   const expandQueue = useCallback(() => {
     if (preferences.expandTransfers ?? defaultPreferences.expandTransfers) setTransfersExpanded(true);
@@ -519,8 +381,13 @@ export default function App() {
   const sessionsMap = useMemo(() => {
     const m = new Map<string, SessionInfo>();
     for (const s of sessions) m.set(s.sessionId, s);
+    for (const profile of [...savedConnections, ...sshConfigConnections]) {
+      const sessionId = 'restore:' + profile.id;
+      m.set(sessionId, { ...profile, sessionId, type: 'sftp', label: profile.name, homeDir: profile.initialPath || '/',
+        profileId: profile.id, status: 'disconnected', connectedAt: 0 });
+    }
     return m;
-  }, [sessions]);
+  }, [sessions, savedConnections, sshConfigConnections]);
 
   const activePrimaryTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) || tabs[0],
@@ -607,6 +474,15 @@ export default function App() {
         }
         return [...prev, session];
       });
+      const pending = 'restore:' + session.profileId;
+      const restored = tabs.find(tab => tab.sessionId === pending);
+      if (session.profileId && (restored || secondaryTab.sessionId === pending)) {
+        const attach = (tab: WorkspaceTab) => tab.sessionId === pending ? { ...tab, sessionId: session.sessionId } : tab;
+        setTabs(prev => prev.map(attach));
+        setSecondaryTab(attach);
+        if (restored) setActiveTabId(restored.id);
+        return;
+      }
       if (focusedPane === 'secondary' && splitEnabled) {
         navigatePane('secondary', session.homeDir, session.sessionId);
       } else {
@@ -631,6 +507,7 @@ export default function App() {
       focusedPane,
       splitEnabled,
       navigatePane,
+      secondaryTab.sessionId,
       tabs,
       preferences.defaultViewMode,
       preferences.defaultShowHidden,
@@ -673,25 +550,7 @@ export default function App() {
     [notify, t]
   );
 
-  const attempts = useRef(new Map<string, number>());
-  useEffect(() => {
-    const limit = preferences.reconnectAttempts ?? 0;
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    for (const session of sessions) {
-      const id = session.sessionId;
-      if (session.status === 'connected' || !limit) attempts.current.delete(id);
-      if (session.status !== 'disconnected' || hostKeyChallenge || session.type !== 'sftp') continue;
-      const count = attempts.current.get(id) ?? 0;
-      const delay = reconnectDelay(count, limit);
-      if (delay !== null) {
-        timers.push(setTimeout(() => {
-          attempts.current.set(id, count + 1);
-          void handleReconnectSession(id);
-        }, delay));
-      }
-    }
-    return () => timers.forEach(clearTimeout);
-  }, [sessions, preferences.reconnectAttempts, hostKeyChallenge, handleReconnectSession]);
+  useReconnect(sessions, preferences.reconnectAttempts, !!hostKeyChallenge, handleReconnectSession);
 
   const handleConnectPayload = async (payload: ConnectionPayload, saveFirst: boolean) => {
     setConnectionModal((prev) => ({ ...prev, busy: true, error: null }));
@@ -762,6 +621,12 @@ export default function App() {
     } finally {
       setConnectingId(null);
     }
+  };
+
+  const reconnectTab = (id: string) => {
+    if (!id.startsWith('restore:')) return void handleReconnectSession(id);
+    const profile = [...savedConnections, ...sshConfigConnections].find(p => p.id === id.slice(8));
+    if (profile) void handleConnectProfile(profile);
   };
 
   const handleResolveHostKey = async (
@@ -1708,9 +1573,19 @@ export default function App() {
             });
         }}
         onSelectActiveSession={(sess) => navigatePane(focusedPane, sess.homeDir, sess.sessionId)}
-        onReconnectSession={(id) => void handleReconnectSession(id)}
+        onReconnectSession={reconnectTab}
         onDisconnectSession={(id) => void handleDisconnectSession(id)}
         onConnectProfile={(profile) => void handleConnectProfile(profile)}
+        onImport={async file => {
+          try {
+            if (file.size > 1024 * 1024) throw new Error();
+            const saved = await api.importProfiles(JSON.parse(await file.text()));
+            setSavedConnections(saved);
+            notify(t('sidebar.imported', { count: saved.length - savedConnections.length }));
+          } catch {
+            notify(t('sidebar.importError'), 'error');
+          }
+        }}
         onNewConnection={() =>
           setConnectionModal({ open: true, profile: null, busy: false, error: null })
         }
@@ -1788,7 +1663,7 @@ export default function App() {
           }}
           onOpenSettings={() => openSettings('general')}
           onOpenSafetyStatus={() => setSafetyStatusOpen(true)}
-          onReconnectSession={(id) => void handleReconnectSession(id)}
+          onReconnectSession={reconnectTab}
         />
 
         {/* Single or Split Dual-Pane File Viewport */}
@@ -1884,7 +1759,7 @@ export default function App() {
             onDownloadEntries={(entries) =>
               void handleDownload(activePrimaryTab.sessionId, entries)
             }
-            onReconnectSession={(id) => void handleReconnectSession(id)}
+            onReconnectSession={reconnectTab}
             onNotify={notify}
             onEntriesChange={(list) => {
               primaryEntriesRef.current = list;
@@ -1993,7 +1868,7 @@ export default function App() {
                 onDownloadEntries={(entries) =>
                   void handleDownload(secondaryTab.sessionId, entries)
                 }
-                onReconnectSession={(id) => void handleReconnectSession(id)}
+                onReconnectSession={reconnectTab}
                 onNotify={notify}
                 onEntriesChange={(list) => {
                   secondaryEntriesRef.current = list;

@@ -1,3 +1,4 @@
+import { checkUpdates, updatesAvailable } from './updates';
 import { installDownloads } from './downloads';
 import { installWindows, windowIcon } from './windows';
 /**
@@ -9,7 +10,11 @@ import { installWindows, windowIcon } from './windows';
 
 import { fork, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import { dialog } from 'electron';
+import { dialog, safeStorage, session } from 'electron';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import { desktopKey, logEvent } from './desktopState';
+import { initialBounds, installDesktopTools } from './desktopTools';
 import path from 'node:path';
 
 // Electron is provided at desktop runtime when packaged via electron-builder
@@ -42,6 +47,13 @@ let backendStartPromise: Promise<string> | null = null;
 let mainWindow: Electron.BrowserWindow | null = null;
 let creatingWindowPromise: Promise<void> | null = null;
 let isQuitting = false;
+const trustedWindows = new Set<number>();
+
+function trustWindow(win: Electron.BrowserWindow) {
+  const id = win.webContents.id;
+  trustedWindows.add(id);
+  win.once('closed', () => trustedWindows.delete(id));
+}
 
 function waitForBackend(child: ChildProcess): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -109,12 +121,38 @@ async function ensureEmbeddedBackend(): Promise<string> {
     const sshApp = process.platform === 'darwin'
       ? await app.getApplicationInfoForProtocol('ssh://localhost').catch(() => null)
       : null;
+    const vaultDir = path.join(os.homedir(), '.config', 'portside-sftp');
+    const keyFile = path.join(vaultDir, '.vault.key');
+    const customKey = (process.env.PORTSIDE_VAULT_KEY?.trim().length ?? 0) >= 8;
+    let secure = !customKey && await safeStorage.isAsyncEncryptionAvailable() &&
+      (process.platform !== 'linux' || !['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend()));
+    const legacy = path.join(vaultDir, '.keep-file-key');
+    if (secure && fs.existsSync(keyFile) && !fs.readFileSync(keyFile, 'utf8').startsWith('os1:')) {
+      if (fs.existsSync(legacy)) secure = false;
+      else {
+        const zh = app.getLocale().startsWith('zh');
+        const answer = await dialog.showMessageBox({
+          type: 'question',
+          message: zh ? '使用系统钥匙串保护已有连接凭据？' : 'Protect saved credentials with the system keychain?',
+          detail: zh ? '迁移后，旧版和独立后端将无法读取这些凭据。' :
+            'Older versions and the standalone backend will no longer be able to read these credentials.',
+          buttons: zh ? ['保留文件密钥', '迁移'] : ['Keep file key', 'Migrate'],
+          defaultId: 0, cancelId: 0,
+        });
+        secure = answer.response === 1;
+        if (!secure) fs.writeFileSync(legacy, '', { mode: 0o600 });
+      }
+    }
+    const key = customKey ? undefined : await desktopKey(vaultDir, secure ? safeStorage : null);
+    if (!secure && !customKey) logEvent(app.getPath('userData'), 'keychain-unavailable');
+    const token = crypto.randomBytes(32).toString('hex');
     const child = fork(serverScript, [], {
       env: {
         ...process.env,
         NODE_ENV: 'production',
         HOST: '127.0.0.1',
         PORT: '0',
+        PORTSIDE_EMBEDDED: '1',
         PORTSIDE_DIST_DIR: distDir,
         PORTSIDE_MACOS_SSH_APP: sshApp?.path,
       },
@@ -122,7 +160,9 @@ async function ensureEmbeddedBackend(): Promise<string> {
     });
 
     serverProcess = child;
-    child.once('exit', () => {
+    child.send({ token, key });
+    child.once('exit', code => {
+      logEvent(app.getPath('userData'), 'backend-exit', code ?? undefined);
       if (serverProcess === child) {
         serverProcess = null;
         backendUrl = null;
@@ -130,6 +170,12 @@ async function ensureEmbeddedBackend(): Promise<string> {
     });
 
     const baseUrl = await waitForBackend(child);
+    session.defaultSession.webRequest.onBeforeSendHeaders((details, done) => {
+      if (new URL(details.url).origin === backendUrl && trustedWindows.has(details.webContentsId ?? -1)) {
+        details.requestHeaders['X-Portside-Session'] = token;
+      }
+      done({ requestHeaders: details.requestHeaders });
+    });
     backendUrl = baseUrl;
     return baseUrl;
   })().finally(() => {
@@ -152,11 +198,11 @@ async function openOrFocusMainWindow(): Promise<void> {
 
   creatingWindowPromise = (async () => {
     const backend = ensureEmbeddedBackend();
+    const { maximized, ...bounds } = initialBounds();
     const win = new BrowserWindow({
       show: false,
       icon: windowIcon,
-      width: 1360,
-      height: 860,
+      ...bounds,
       minWidth: 960,
       minHeight: 620,
       title: 'Portside SFTP',
@@ -169,7 +215,10 @@ async function openOrFocusMainWindow(): Promise<void> {
       },
     });
     mainWindow = win;
+    trustWindow(win);
+    win.webContents.on('did-create-window', child => trustWindow(child));
 
+    installDesktopTools(win);
     installWindows(win);
     installDownloads(win);
 
@@ -199,7 +248,11 @@ async function openOrFocusMainWindow(): Promise<void> {
     const url = await backend;
     if (win.isDestroyed() || isQuitting) return;
     win.once('ready-to-show', () => {
-      if (!win.isDestroyed() && !isQuitting) win.show();
+      if (!win.isDestroyed() && !isQuitting) {
+        if (maximized) win.maximize();
+        win.show();
+        logEvent(app.getPath('userData'), 'ready');
+      }
     });
     await win.loadURL(url);
   })().finally(() => {
@@ -298,6 +351,7 @@ ipcMain.on('portside:start-drag', (event, filePathArg) => {
 // Cross-app URI list clipboard integration (Dolphin/Nautilus/Finder)
 ipcMain.handle('portside:runtime', () => {
   return {
+    updates: updatesAvailable(),
     platform: process.platform,
     arch: process.arch,
     translated: process.platform === 'darwin' && app.runningUnderARM64Translation,
@@ -331,8 +385,10 @@ ipcMain.handle('portside:write-clipboard-uris', (_event, pathsArg) => {
 });
 
 app.whenReady().then(async () => {
+  logEvent(app.getPath('userData'), 'start');
   setupApplicationMenu();
   await openOrFocusMainWindow();
+  setTimeout(() => void checkUpdates(), 8000).unref();
 }).catch(error => {
   if (isQuitting) return;
   dialog.showErrorBox('Portside SFTP', String(error));

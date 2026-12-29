@@ -84,3 +84,29 @@ npm run build:desktop
 ### macOS ARM64 排队失败
 
 若 GitHub 注释显示运行器容量不足且任务未分配，在标签对应的 Actions 页面选择 Re-run failed jobs。确认 Linux AppImage、Windows 安装版与便携版、两种架构的 DMG 和 SHA256SUMS 均已发布。仅有 Git 标签不能视为发布成功。
+
+## v1.7 桌面存储与发布
+
+独立后端默认监听 `127.0.0.1`。桌面端在随机端口运行，通过父子进程 IPC 初始化会话。直接在浏览器访问桌面后端会返回 403。开发时使用 `pnpm run dev` 启动独立后端。
+
+工作区和主窗口位置保存在 Electron 用户数据目录的 `workspace.json` 和 `bounds.json`。在常规设置关闭工作区恢复后，重新启动时使用默认目录和布局。桌面事件日志 `desktop.log` 达到 512 KiB 后轮换，保留一份旧日志。日志只记录时间、事件类型和数字状态码。
+
+### 凭据兼容性
+
+- 系统钥匙串可用时，桌面端用 Electron safeStorage 封装新密钥。已有文件密钥须在启动提示中确认迁移。新密钥通过解密回读校验后才替换原文件。若仍与独立后端或旧版共用凭据，选择保留文件密钥。
+- 已封装密钥依赖原系统账户的钥匙串。钥匙串暂时不可用时先解锁，不要删除 `.vault.key`。既有 `PORTSIDE_VAULT_KEY` 配置仍优先使用。Linux 无可用密钥服务时沿用文件密钥。
+- 连接 JSON 仅导出名称、主机、端口、用户名、认证类型、初始路径、分组和收藏。导入时按名称、主机、端口和用户名跳过重复项。重新配置凭据、私钥路径、跳板和代理转发后再连接。
+
+### 签名、公证与更新
+
+默认关闭自动检查。启用后，应用启动时检查 GitHub Releases，用户同意下载后在退出时安装。Windows 便携版不启用此功能。
+
+| 目标 | 更新依赖的产物 |
+| --- | --- |
+| Linux x64 | AppImage 和 `latest-linux.yml` |
+| Windows x64 安装版 | 已签名的 NSIS 安装包、`latest.yml` 和可用的 blockmap |
+| macOS | 已签名并公证的应用、对应架构的 ZIP 及 `latest-arm64-mac.yml` 或 `latest-x64-mac.yml` |
+
+在 GitHub Actions 的 Secrets 配置 `MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD` 和 `APPLE_TEAM_ID`。将仓库变量 `SIGNED_RELEASES` 设为 `true` 后，版本标签构建会要求签名，并在 macOS 上启用公证。缺少必要凭据时构建失败。未启用时仍生成普通安装包，Windows 和 macOS 不发布更新清单。
+
+发布前在各目标系统从旧版升级，核对签名、架构、重启和偏好保留情况。macOS 使用 `spctl --assess --type execute --verbose` 检查应用，Windows 使用 `Get-AuthenticodeSignature` 检查安装包。不要在生成更新清单后手动重命名 ZIP 或安装包。

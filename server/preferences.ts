@@ -170,6 +170,8 @@ function normalize(raw: Partial<FileOpenPreferences>): FileOpenPreferences {
     keepaliveSeconds: integer('keepaliveSeconds'),
     reconnectAttempts: integer('reconnectAttempts'),
     serverClockOffset: integer('serverClockOffset'),
+    restoreWorkspace: raw.restoreWorkspace !== false,
+    automaticUpdates: raw.automaticUpdates === true,
     extensionMap,
     fallbackTextMode: raw.fallbackTextMode === 'editor' ? 'editor' : defaults.fallbackTextMode,
     locale: typeof raw.locale === 'string' && Object.hasOwn(languages, raw.locale) ? raw.locale : undefined,

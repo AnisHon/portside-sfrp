@@ -1,6 +1,8 @@
 export type AuthMethod = 'password' | 'key' | 'agent' | 'auto';
 
 export interface ConnectionProfile {
+  group?: string;
+  favorite?: boolean;
   id: string;
   name: string;
   host: string;
@@ -20,6 +22,8 @@ export interface ConnectionProfile {
 }
 
 export interface ConnectionPayload {
+  group?: string;
+  favorite?: boolean;
   id?: string;
   name: string;
   host: string;
@@ -238,6 +242,8 @@ export interface OpenTerminalResponse {
 }
 
 export interface FileOpenPreferences {
+  restoreWorkspace?: boolean;
+  automaticUpdates?: boolean;
   extensionMap: Record<string, OpenMode>;
   fallbackTextMode: 'code' | 'editor';
   locale?: LocaleCode;

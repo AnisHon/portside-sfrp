@@ -120,6 +120,16 @@ function DownloadSettings({ value, update }: Pick<Props, 'value' | 'update'>) {
   );
 }
 
+function UpdateSetting({ value, update }: Pick<Props, 'value' | 'update'>) {
+  const { t } = useI18n();
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    void window.portsideDesktop?.runtime().then(info => setEnabled(info.updates)).catch(() => {});
+  }, []);
+  return enabled ? <Toggle label={t('settingsModal.automaticUpdates')} checked={value.automaticUpdates}
+    change={automaticUpdates => update({ automaticUpdates })} /> : null;
+}
+
 export function PreferenceSections({ section, value, update, onOpenSafetyStatus }: Props) {
   const { locales, t } = useI18n();
   return (
@@ -134,7 +144,11 @@ export function PreferenceSections({ section, value, update, onOpenSafetyStatus 
               options={[['system', t('settingsModal.themeSystem')], ['light', t('settingsModal.themeLight')], ['dark', t('settingsModal.themeDark')]]} />
           </Group>
           <Group title={t('settingsModal.workspace')}>
-            <Toggle label={t('settingsModal.startSplit')} checked={value.startSplit} change={startSplit => update({ startSplit })} />
+            <UpdateSetting value={value} update={update} />
+            {window.portsideDesktop && <Toggle label={t('settingsModal.restoreWorkspace')} checked={value.restoreWorkspace}
+              change={restoreWorkspace => update({ restoreWorkspace })} />}
+            {(!window.portsideDesktop || !value.restoreWorkspace) && <Toggle label={t('settingsModal.startSplit')}
+              checked={value.startSplit} change={startSplit => update({ startSplit })} />}
             <Choice label={t('settingsModal.defaultViewTitle')} value={value.defaultViewMode} change={defaultViewMode => update({ defaultViewMode })}
               options={[['list', t('settingsModal.defaultViewList')], ['grid', t('settingsModal.defaultViewGrid')]]} />
             <Choice label={t('settingsModal.densityTitle')} value={value.rowDensity} change={rowDensity => update({ rowDensity })}

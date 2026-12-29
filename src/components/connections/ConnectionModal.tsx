@@ -25,6 +25,8 @@ export function ConnectionModal({
   onSaveAndConnect,
 }: ConnectionModalProps) {
   const { t } = useI18n();
+  const [group, setGroup] = useState(initialProfile?.group ?? '');
+  const [favorite, setFavorite] = useState(initialProfile?.favorite ?? false);
   const [name, setName] = useState(initialProfile?.name || '');
   const [host, setHost] = useState(initialProfile?.host || '');
   const [port, setPort] = useState(String(initialProfile?.port ?? 22));
@@ -44,6 +46,7 @@ export function ConnectionModal({
 
   const buildPayload = (): ConnectionPayload => ({
     id: initialProfile?.source === 'saved' ? initialProfile.id : undefined,
+    group, favorite,
     name: name.trim() || `${username.trim()}@${host.trim()}`,
     host: host.trim(),
     port: Math.min(65535, Math.max(1, parseInt(port, 10) || 22)),
@@ -96,6 +99,12 @@ export function ConnectionModal({
             </div>
           )}
 
+          <div className="flex items-center gap-4 text-xs">
+            <input className="min-w-0 flex-1 rounded-md border border-slate-300 bg-transparent px-3 py-2" maxLength={64}
+              placeholder={t('connectionModal.group')} value={group} onChange={e => setGroup(e.target.value)} />
+            <label className="flex items-center gap-2"><input type="checkbox" checked={favorite}
+              onChange={e => setFavorite(e.target.checked)} />{t('connectionModal.favorite')}</label>
+          </div>
           {/* Connection Name */}
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">

@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream';
+import { inspect, stageFile } from '../transferFiles.ts';
 import path from 'node:path';
 import type express from 'express';
 import { claimWriteGrant, runWithWriteGrant, strictCanonicalMutationPath } from '../safetyLock.ts';
@@ -81,7 +83,18 @@ export function registerFileWriteRoutes(app: express.Express): void {
         sessionId,
         expectedPaths: [canonical],
       });
-      await runWithWriteGrant(grant, () => saveFileContent(sessionId, canonical, content ?? ''));
+      await runWithWriteGrant(grant, async () => {
+        if (sessionId === 'local') return saveFileContent(sessionId, canonical, content ?? '');
+        const expected = req.body.expectedHash;
+        if (typeof expected !== 'string' || !/^[0-9a-f]{64}$/.test(expected)) throw new Error('EDIT_CONFLICT');
+        const current = await inspect(sessionId, canonical);
+        if (!current || current.kind !== 'file') throw new Error('EDIT_CONFLICT');
+        const bytes = Buffer.from(content, 'utf8');
+        const abort = new AbortController();
+        grant.onRevoke = () => abort.abort();
+        await stageFile(sessionId, canonical, current, bytes.length, () => Readable.from([bytes]),
+          abort.signal, () => {}, undefined, expected);
+      });
       res.json({ ok: true });
     } catch (err) {
       sendRouteError(res, err);

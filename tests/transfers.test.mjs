@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -122,6 +123,19 @@ test('isolated SFTP move preserves skipped and newly created files in both direc
   await fs.writeFile(remoteFile, 'old');
   const move = { ...params, mode: 'move', targetSessionId: session.sessionId, targetDir: '/out' };
   const copy = { ...move, mode: 'copy' };
+  // An external editor must not replace content changed after the preview.
+  const target = '/out/' + name;
+  const edit = { mode: 'write', targetSessionId: session.sessionId, sourcePaths: [target] };
+  const write = async original => runWithWriteGrant(await authorize(edit), async () =>
+    stageFile(session.sessionId, target, await statPath(session.sessionId, target), 4,
+      () => Readable.from([Buffer.from('edit')]), new AbortController().signal, () => {}, undefined,
+      createHash('sha256').update(original).digest('hex')));
+  await assert.rejects(write('stale'), /EDIT_CONFLICT/);
+  assert.equal(await fs.readFile(remoteFile, 'utf8'), 'old');
+  assert.deepEqual(await fs.readdir(remote), [name]);
+  await write('old');
+  assert.equal(await fs.readFile(remoteFile, 'utf8'), 'edit');
+  await fs.writeFile(remoteFile, 'old');
   const partialName = '.portside-' + crypto.randomUUID() + '.part';
   const partial = path.join(remote, partialName);
   await fs.writeFile(partial, 'ne');

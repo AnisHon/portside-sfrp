@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { desktopSession } from './server/desktopSession.ts';
+import { unlockDesktopVault } from './server/vault.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -16,10 +18,16 @@ import { registerSearchRoutes } from './server/routes/search.ts';
 import { registerTransferRoutes } from './server/routes/transfers.ts';
 
 const PORT = Number(process.env.PORT || 3000);
-const HOST = process.env.HOST || '0.0.0.0';
+const HOST = process.env.HOST || '127.0.0.1';
 
 async function bootstrap() {
   const app = express();
+  if (process.env.PORTSIDE_EMBEDDED === '1') {
+    const init = await new Promise<{ token: string; key?: string }>(resolve => process.once('message', resolve));
+    if (!/^[a-f0-9]{64}$/.test(init.token)) throw new Error('Invalid desktop session');
+    if (init.key) unlockDesktopVault(init.key);
+    app.use(desktopSession(init.token));
+  }
   app.use(express.json({ limit: '10mb' }));
 
   registerSystemRoutes(app);

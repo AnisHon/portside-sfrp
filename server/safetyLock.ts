@@ -70,6 +70,21 @@ export interface ActiveWriteGrant {
   onRevoke?: () => void;
 }
 
+const editArtifacts = new WeakMap<ActiveWriteGrant, Set<string>>();
+
+export function editArtifact(sessionId: string, destination: string, backup = false) {
+  const grant = assertAuthorizedMutation('write', sessionId, destination);
+  const paths = sessionId === 'local' ? path : path.posix;
+  const name = backup ? '.portside-backup-' + crypto.randomUUID() : '.portside-' + crypto.randomUUID() + '.part';
+  const file = paths.join(paths.dirname(destination), name);
+  if (grant.operation === 'write') {
+    const files = editArtifacts.get(grant) ?? new Set<string>();
+    files.add(file);
+    editArtifacts.set(grant, files);
+  }
+  return file;
+}
+
 const activeScopeStorage = new AsyncLocalStorage<ActiveWriteGrant>();
 const preparedRequests = new Map<string, PreparedRequest>();
 const issuedGrants = new Map<string, ActiveWriteGrant>(); // keyed by token
@@ -356,6 +371,12 @@ export function assertAuthorizedMutation(
   }
 
   const canonical = strictCanonicalMutationPath(sessionId, targetPath);
+
+  const artifacts = editArtifacts.get(grant);
+  if (artifacts && grant.sessionId === sessionId && grant.operation === 'write') {
+    if (artifacts.has(canonical) && ['write', 'rename', 'delete'].includes(operation)) return grant;
+    if (operation === 'rename' && grant.canonicalPaths[0] === canonical) return grant;
+  }
 
   // Verify operation compatibility
   const opCompatible =

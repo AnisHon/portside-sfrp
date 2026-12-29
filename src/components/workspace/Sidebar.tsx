@@ -1,4 +1,5 @@
 import {
+  Download, Upload, Star,
   ChevronDown,
   ChevronRight,
   Edit3,
@@ -16,7 +17,8 @@ import {
   Unplug,
   WifiOff,
 } from 'lucide-react';
-import { useState } from 'react';
+import { exportProfiles } from '../../shared/profiles';
+import { useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { ConnectionProfile, SandboxStatus, SessionInfo, SystemInfo } from '../../shared/types';
 
@@ -36,6 +38,7 @@ interface SidebarProps {
   onReconnectSession: (sessionId: string) => void;
   onDisconnectSession: (sessionId: string) => void;
   onConnectProfile: (profile: ConnectionProfile) => void;
+  onImport: (file: File) => void;
   onNewConnection: () => void;
   onEditConnection: (profile: ConnectionProfile) => void;
   onDeleteConnection: (profile: ConnectionProfile) => void;
@@ -60,6 +63,7 @@ export function Sidebar({
   onReconnectSession,
   onDisconnectSession,
   onConnectProfile,
+  onImport,
   onNewConnection,
   onEditConnection,
   onDeleteConnection,
@@ -68,6 +72,10 @@ export function Sidebar({
   onStopSandbox,
 }: SidebarProps) {
   const { t } = useI18n();
+  const input = useRef<HTMLInputElement>(null);
+  const sorted = useMemo(() => [...savedConnections].sort((a, b) =>
+    Number(!!b.favorite) - Number(!!a.favorite) || (a.group ?? '').localeCompare(b.group ?? '') ||
+    a.name.localeCompare(b.name)), [savedConnections]);
   const [openSections, setOpenSections] = useState({
     active: true,
     saved: true,
@@ -269,6 +277,20 @@ export function Sidebar({
               <span>{t('sidebar.savedConnections')}</span>
             </button>
             <span className="text-[11px] font-mono tabular-nums text-slate-400">
+              <input hidden ref={input} type="file" accept=".json" onChange={e => {
+                const file = e.target.files?.[0];
+                if (file) onImport(file);
+                e.target.value = '';
+              }} />
+              <button title={t('sidebar.importProfiles')} className="p-1" onClick={() => input.current?.click()}><Upload size={13} /></button>
+              <button title={t('sidebar.exportProfiles')} className="p-1" onClick={() => {
+                const url = URL.createObjectURL(new Blob([JSON.stringify(exportProfiles(savedConnections), null, 2)], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'portside-connections.json';
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 30000);
+              }}><Download size={13} /></button>
               {savedConnections.length}
             </span>
           </div>
@@ -279,11 +301,16 @@ export function Sidebar({
                   {t('sidebar.noSavedConnections')}
                 </div>
               ) : (
-                savedConnections.map((conn) => {
+                sorted.map((conn, index) => {
                   const isBusy = connectingId === conn.id;
                   return (
                     <div
                       key={conn.id}
+                      className="contents"
+                    >
+                    {conn.group && (conn.group !== sorted[index - 1]?.group || !!conn.favorite !== !!sorted[index - 1]?.favorite) &&
+                      <div className="px-2 pt-2 text-xs font-medium text-slate-500 truncate">{conn.group}</div>}
+                    <div
                       className="group flex items-center gap-1.5 px-2 py-1.5 rounded-md text-[13px] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/80 transition-colors"
                     >
                       <button
@@ -292,7 +319,8 @@ export function Sidebar({
                         onClick={() => onConnectProfile(conn)}
                         className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer disabled:opacity-60"
                       >
-                        <Server size={14} className="text-slate-500 dark:text-slate-400 shrink-0" />
+                        {conn.favorite ? <Star size={14} className="text-amber-500 fill-current shrink-0" /> :
+                          <Server size={14} className="text-slate-500 dark:text-slate-400 shrink-0" />}
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-medium leading-tight">
                             {conn.name}
@@ -323,6 +351,7 @@ export function Sidebar({
                           <Trash2 size={12} />
                         </button>
                       </div>
+                    </div>
                     </div>
                   );
                 })
