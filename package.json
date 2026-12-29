@@ -5,6 +5,7 @@
   "version": "1.8.0",
   "description": "Portside SFTP — Cross-platform SSH/SFTP & local dual-pane file manager",
   "author": "Portside SFTP",
+  "license": "WTFPL",
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
