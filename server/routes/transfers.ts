@@ -16,6 +16,9 @@ import {
   registerTransferSseClient,
   resolveTransferConflict,
   retryTransfer,
+  refreshQueuePreferences,
+  restoreTransfers,
+  setPaused,
   startCopyOrMoveJob,
   startUploadBatchJob,
 } from '../transferManager.ts';
@@ -47,6 +50,7 @@ function requirePendingUploadGrant(
 }
 
 export function registerTransferRoutes(app: express.Express): void {
+  restoreTransfers();
   // Transfers: SSE stream, upload, copy/move, conflict resolution, cancel, retry
   app.get('/api/transfers/events', (_req, res) => {
     registerTransferSseClient(res);
@@ -150,6 +154,19 @@ export function registerTransferRoutes(app: express.Express): void {
       cleanupUploaded();
       sendRouteError(res, err);
     }
+  });
+
+  app.post('/api/transfers/preferences', (_req, res) => {
+    refreshQueuePreferences();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/transfers/:id/pause', (req, res) => {
+    res.json({ ok: typeof req.body?.paused === 'boolean' && setPaused(req.params.id, req.body.paused) });
+  });
+
+  app.get('/api/transfers/:id/retry', (req, res) => {
+    res.json(getTransferRetryMeta(req.params.id));
   });
 
   app.post('/api/transfers/:id/cancel', (req, res) => {

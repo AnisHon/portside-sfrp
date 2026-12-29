@@ -1,3 +1,4 @@
+import { reconnectDelay } from './shared/connectionPolicy';
 import { translator } from './i18n/messages';
 import { defaultPreferences } from './shared/preferences';
 import { NativeWindow } from './components/common/NativeWindow';
@@ -672,6 +673,26 @@ export default function App() {
     [notify, t]
   );
 
+  const attempts = useRef(new Map<string, number>());
+  useEffect(() => {
+    const limit = preferences.reconnectAttempts ?? 0;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    for (const session of sessions) {
+      const id = session.sessionId;
+      if (session.status === 'connected' || !limit) attempts.current.delete(id);
+      if (session.status !== 'disconnected' || hostKeyChallenge || session.type !== 'sftp') continue;
+      const count = attempts.current.get(id) ?? 0;
+      const delay = reconnectDelay(count, limit);
+      if (delay !== null) {
+        timers.push(setTimeout(() => {
+          attempts.current.set(id, count + 1);
+          void handleReconnectSession(id);
+        }, delay));
+      }
+    }
+    return () => timers.forEach(clearTimeout);
+  }, [sessions, preferences.reconnectAttempts, hostKeyChallenge, handleReconnectSession]);
+
   const handleConnectPayload = async (payload: ConnectionPayload, saveFirst: boolean) => {
     setConnectionModal((prev) => ({ ...prev, busy: true, error: null }));
     try {
@@ -1056,18 +1077,23 @@ export default function App() {
     async (jobId: string) => {
       const job = transfers.find((j) => j.id === jobId);
       if (!job) return;
-      const op = job.kind === 'upload' ? 'upload' : job.kind === 'move' ? 'move' : 'copy';
-      const token = await requestWriteAuthorization({
-        operation: op,
-        sessionId: job.targetSessionId || 'local',
-        sourceSessionId: job.sourceSessionId,
-        paths: job.sourcePaths ?? (job.sourcePath ? [job.sourcePath] : undefined),
-        targetDir: job.targetPath,
-        uploadCount: op === 'upload' ? job.totalFiles : undefined,
-        uploadBytes: op === 'upload' ? job.totalBytes : undefined,
-      });
-      if (!token) return;
       try {
+        const target = await api.retryTarget(jobId);
+        if (!target) {
+          notify(t('transferDrawer.reconnectFirst'), 'error');
+          return;
+        }
+        const op = job.kind === 'upload' ? 'upload' : job.kind === 'move' ? 'move' : 'copy';
+        const token = await requestWriteAuthorization({
+          operation: op,
+          sessionId: target.sessionId,
+          sourceSessionId: target.sourceSessionId,
+          paths: job.sourcePaths ?? (job.sourcePath ? [job.sourcePath] : undefined),
+          targetDir: job.targetPath,
+          uploadCount: op === 'upload' ? job.totalFiles : undefined,
+          uploadBytes: op === 'upload' ? job.totalBytes : undefined,
+        });
+        if (!token) return;
         await api.retryTransfer(jobId, token);
       } catch (err) {
         notify(err instanceof Error ? err.message : t('toast.transferStartFailed'), 'error');
@@ -1993,6 +2019,7 @@ export default function App() {
           expanded={transfersExpanded}
           onToggleExpand={() => setTransfersExpanded((e) => !e)}
           onCancel={(id) => void api.cancelTransfer(id)}
+          onPause={(id, paused) => void api.setTransferPaused(id, paused).catch(err => notify(err.message, 'error'))}
           onRetry={(id) => void handleRetryTransfer(id)}
           onCancelSearch={handleCancelSearch}
           onClearCompleted={handleClearCompletedActivities}

@@ -122,6 +122,18 @@ test('isolated SFTP move preserves skipped and newly created files in both direc
   await fs.writeFile(remoteFile, 'old');
   const move = { ...params, mode: 'move', targetSessionId: session.sessionId, targetDir: '/out' };
   const copy = { ...move, mode: 'copy' };
+  const partialName = '.portside-' + crypto.randomUUID() + '.part';
+  const partial = path.join(remote, partialName);
+  await fs.writeFile(partial, 'ne');
+  const sourceStat = await statPath('local', source);
+  const checkpoint = { source, destination: '/out/' + name, mtime: sourceStat.mtime,
+    size: sourceStat.size, part: '/out/' + partialName };
+  const resumed = startCopyOrMoveJob({ ...copy, conflictPolicy: 'overwrite' }, await authorize(copy),
+    { job: { id: 'xfer-' + crypto.randomUUID() }, checkpoint });
+  await until(resumed);
+  assert.equal(resumed.resumedBytes, 2);
+  assert.equal(await fs.readFile(remoteFile, 'utf8'), 'new');
+  await fs.writeFile(remoteFile, 'old');
   const interrupted = await start(copy);
   await until(interrupted, 'conflict');
   disconnectSession(session.sessionId);
@@ -256,4 +268,106 @@ test('failed upload retains input for retry and removes it after success', async
   await until(job);
   assert.equal(await fs.readFile(dest, 'utf8'), 'new!');
   await assert.rejects(fs.stat(source), { code: 'ENOENT' });
+});
+
+test('paused jobs yield their slot and queued cancellation does not leak capacity', async () => {
+  const { TransferSlot, TransferQueue } = await import('../server/transferQueue.ts');
+  const queue = new TransferQueue();
+  queue.configure({ transferConcurrency: 1 });
+  const controllers = [new AbortController(), new AbortController(), new AbortController()];
+  const order = [];
+  const [a, b, c] = controllers.map((ctrl, i) => new TransferSlot(queue, ctrl.signal, () => order.push(i)));
+  await a.ready();
+  const waiting = b.ready();
+  const cancelled = c.ready();
+  assert.deepEqual(order, [0]);
+  controllers[2].abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  a.pause();
+  const resumed = a.ready();
+  await waiting;
+  assert.deepEqual(order, [0, 1]);
+  a.resume();
+  b.finish();
+  await resumed;
+  assert.deepEqual(order, [0, 1, 0]);
+  a.finish();
+});
+
+test('bandwidth cap is shared by concurrent streams', async () => {
+  const { TransferSlot, TransferQueue } = await import('../server/transferQueue.ts');
+  const queue = new TransferQueue();
+  queue.configure({ transferConcurrency: 2, bandwidthKiB: 10 });
+  const slots = [1, 2].map(() => new TransferSlot(queue, new AbortController().signal, () => {}));
+  const start = performance.now();
+  await Promise.all(slots.map(slot => slot.checkpoint(1024)));
+  assert.ok(performance.now() - start >= 175);
+  slots.forEach(slot => slot.finish());
+});
+
+test('pause, resume and cancel are restricted to live jobs', async () => {
+  const { setPaused } = await import('../server/transferManager.ts');
+  const tracker = trackStreamDownloadJob({ sourceSessionId: 'local', sourcePath: 'a', label: 'a', totalBytes: 9 });
+  const { id } = tracker.job;
+  await tracker.wait();
+  assert.ok(setPaused(id, true));
+  assert.equal(setPaused(id, true), false);
+  let done = false;
+  const blocked = tracker.wait().then(() => { done = true; });
+  await wait(15);
+  assert.equal(done, false);
+  assert.ok(setPaused(id, false));
+  await blocked;
+  assert.equal(tracker.job.status, 'running');
+  assert.ok(setPaused(id, true));
+  const pending = tracker.wait();
+  cancelTransfer(id);
+  await assert.rejects(pending);
+  assert.equal(setPaused(id, false), false);
+  assert.equal(tracker.job.status, 'cancelled');
+});
+
+test('recovery only binds a unique matching remote identity', async () => {
+  const { matchSession } = await import('../server/transferRecovery.ts');
+  const sess = { sessionId: 'new', host: 'host', port: 22, username: 'alice', profileId: 'abc', homeDir: '/home', status: 'connected' };
+  const key = JSON.stringify(['host', 22, 'alice', 'abc', '/home']);
+  assert.equal(matchSession(key, [sess]), 'new');
+  assert.equal(matchSession(key, [sess, sess]), undefined);
+  assert.equal(matchSession(key, [{ ...sess, username: 'other' }]), undefined);
+  assert.equal(matchSession(key, [{ ...sess, status: 'disconnected' }]), undefined);
+});
+
+test('restart requires fresh authorization and only reuses a matching prefix', async t => {
+  const { TransferHistory } = await import('../server/transferRecovery.ts');
+  const { restoreTransfers, getTransferRetryMeta } = await import('../server/transferManager.ts');
+  const { root, source, targetDir, params, dest } = await fixture(t);
+  const store = new TransferHistory(path.join(root, 'state'));
+  await fs.writeFile(source, '0123456789');
+  const stat = await statPath('local', source);
+  for (const prefix of ['0123', '0000']) {
+    const id = 'xfer-' + crypto.randomUUID();
+    const part = path.join(targetDir, '.portside-' + crypto.randomUUID() + '.part');
+    await fs.writeFile(part, prefix);
+    const job = { id, kind: 'copy', label: 'file', sourcePaths: [source], targetPath: targetDir, status: 'paused' };
+    store.save({ job, source: 'local', target: 'local', token: 'not-persisted',
+      checkpoint: { part, source, destination: dest, size: stat.size, mtime: stat.mtime } });
+    const raw = await fs.readFile(path.join(root, 'state', id + '.json'), 'utf8');
+    assert.ok(!raw.includes('not-persisted'));
+    restoreTransfers(store);
+    assert.equal(listTransfers().find(j => j.id === id).status, 'interrupted');
+    assert.equal(getTransferRetryMeta(id).sessionId, 'local');
+    assert.deepEqual(await fs.readFile(part, 'utf8'), prefix);
+    assert.ok(retryTransfer(id, await authorize(params)));
+    const resumed = listTransfers().find(j => j.id === id);
+    await until(resumed, 'conflict');
+    resolveTransferConflict(id, 'overwrite', false);
+    await until(resumed);
+    assert.equal(resumed.verifiedFiles, 1);
+    assert.equal(resumed.resumedBytes ?? 0, prefix === '0123' ? 4 : 0);
+    assert.equal(resumed.bytesTransferred, 10);
+    assert.equal(await fs.readFile(dest, 'utf8'), '0123456789');
+    if (prefix === '0000') assert.equal(await fs.readFile(part, 'utf8'), prefix);
+    else await assert.rejects(fs.stat(part), { code: 'ENOENT' });
+    assert.equal(store.load().find(x => x.job.id === id).job.status, 'completed');
+  }
 });

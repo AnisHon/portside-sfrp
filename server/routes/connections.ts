@@ -1,3 +1,4 @@
+import { refreshQueuePreferences } from '../transferManager.ts';
 import { getFileOpenPreferences, saveFileOpenPreferences } from '../preferences.ts';
 import type express from 'express';
 import { parseSshConfig } from '../sshConfigParser.ts';
@@ -56,6 +57,7 @@ export function registerConnectionRoutes(app: express.Express): void {
       const saved = saveFileOpenPreferences({
         ...req.body as FileOpenPreferences, downloadDirectory, askDownloadLocation, revealAfterDownload,
       });
+      refreshQueuePreferences();
       res.json(saved);
     } catch (err) {
       res.status(400).json({ error: getErrorMessage(err) });

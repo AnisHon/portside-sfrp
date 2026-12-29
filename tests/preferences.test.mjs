@@ -58,3 +58,24 @@ test('invalid values cannot enable automatic downloads or unexpected locales', (
   assert.equal(prefs.extensionMap.md, undefined);
   assert.deepEqual(prefs.shortcuts, {});
 });
+
+test('transfer and SSH settings retain zero and clamp invalid limits', () => {
+  const saved = save({ ...defaultPreferences, transferConcurrency: 99, bandwidthKiB: -1,
+    keepaliveSeconds: 0, reconnectAttempts: 15, serverClockOffset: -90 });
+  assert.equal(saved.transferConcurrency, 8);
+  assert.equal(saved.bandwidthKiB, 0);
+  assert.equal(saved.keepaliveSeconds, 0);
+  assert.equal(saved.reconnectAttempts, 10);
+  assert.equal(read().serverClockOffset, -90);
+});
+
+test('connection policy bounds reconnection and corrects remote clock skew', async () => {
+  const { reconnectDelay, serverTimeMs, keepaliveOptions } = await import('../src/shared/connectionPolicy.ts');
+  assert.equal(keepaliveOptions(0).keepaliveInterval, 0);
+  assert.equal(keepaliveOptions(15).keepaliveInterval, 15000);
+  assert.deepEqual([0, 1, 2, 3].map(i => reconnectDelay(i, 3)), [1000, 2000, 4000, null]);
+  assert.equal(reconnectDelay(9, 10), 30000);
+  assert.equal(serverTimeMs(1000, 30), 970000);
+  assert.equal(serverTimeMs(1000, -30), 1030000);
+  assert.equal(serverTimeMs(0, 30), 0);
+});

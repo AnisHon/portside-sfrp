@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { transferRanges } from '../../shared/preferences';
 import type { FileOpenPreferences } from '../../shared/types';
 
 export type PreferenceDraft = Required<FileOpenPreferences>;
@@ -54,6 +55,22 @@ function Choice<T extends string>({ label, value, options, change }: {
         {options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
       </select>
     </Row>
+  );
+}
+
+function NumericSetting({ value, min, max, update }: {
+  value: number; min: number; max: number; update: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input type="number" className="w-28 rounded border border-slate-300 bg-transparent px-2 py-1"
+      min={min} max={max} step={1} value={draft ?? value}
+      onChange={e => {
+        setDraft(e.target.value);
+        const n = e.target.valueAsNumber;
+        if (Number.isFinite(n)) update(Math.max(min, Math.min(max, Math.round(n))));
+      }}
+      onBlur={() => setDraft(null)} />
   );
 }
 
@@ -149,6 +166,16 @@ export function PreferenceSections({ section, value, update, onOpenSafetyStatus 
                 ['skip', t('settingsModal.conflictSkip')], ['overwrite', t('settingsModal.conflictOverwrite')]]} />
             <Toggle label={t('settingsModal.expandTransfers')} checked={value.expandTransfers}
               change={expandTransfers => update({ expandTransfers })} />
+          </Group>
+          <Group title={t('settingsModal.transferEngine')}>
+            {(Object.keys(transferRanges) as (keyof typeof transferRanges)[]).map(key => {
+              const [min, max] = transferRanges[key];
+              return (
+                <Row key={key} label={t(`settingsModal.${key}`)}>
+                  <NumericSetting min={min} max={max} value={value[key]} update={n => update({ [key]: n })} />
+                </Row>
+              );
+            })}
           </Group>
           <button type="button" className={button} onClick={onOpenSafetyStatus}>{t('settingsModal.openSafetyStatusBtn')}</button>
         </>

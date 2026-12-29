@@ -1,6 +1,14 @@
 import { officeExtensions } from './office.ts';
 import type { FileOpenPreferences } from './types.ts';
 
+export const transferRanges = {
+  transferConcurrency: [1, 8],
+  bandwidthKiB: [0, 1048576],
+  keepaliveSeconds: [0, 600],
+  reconnectAttempts: [0, 10],
+  serverClockOffset: [-86400, 86400],
+} as const;
+
 export const defaultPreferences = {
   extensionMap: {
     md: 'markdown',
@@ -46,6 +54,11 @@ export const defaultPreferences = {
   revealAfterDownload: false,
   startSplit: false,
   foldersFirst: true,
+  transferConcurrency: 2,
+  bandwidthKiB: 0,
+  keepaliveSeconds: 15,
+  reconnectAttempts: 0,
+  serverClockOffset: 0,
   expandTransfers: true,
   mediaVolume: 0.85,
   showSandboxServer: false,

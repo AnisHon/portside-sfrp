@@ -1,3 +1,5 @@
+import { getFileOpenPreferences } from './preferences.ts';
+import { keepaliveOptions, serverTimeMs } from '../src/shared/connectionPolicy.ts';
 import { isOffice } from '../src/shared/office.ts';
 import { parseOffice } from './office.ts';
 import crypto from 'node:crypto';
@@ -39,6 +41,7 @@ interface ActiveSftpSession {
   client: ssh2.Client | null;
   jumpClients: ssh2.Client[];
   sftp: ssh2.SFTPWrapper | null;
+  clockOffset: number;
   reconnectPayload: ConnectionPayload;
   intentionalClose?: boolean;
 }
@@ -502,8 +505,7 @@ function buildConnectConfig(
     port: params.port,
     username: params.username,
     readyTimeout: 20000,
-    keepaliveInterval: 15000,
-    keepaliveCountMax: 4,
+    ...keepaliveOptions(getFileOpenPreferences().keepaliveSeconds ?? 15),
     hostVerifier: hostVerifier as unknown as ssh2.ConnectConfig['hostVerifier'],
   };
 
@@ -748,7 +750,7 @@ export async function connectSshSession(
       if (!establishedSessionId) {
         cleanupOnError();
         reject(new Error(err.message || 'SSH 连接失败'));
-      } else {
+      } else if (sftpSessions.get(establishedSessionId)?.client === client) {
         markSessionDisconnected(establishedSessionId, err.message || 'SSH 连接中断');
       }
     });
@@ -815,6 +817,7 @@ export async function connectSshSession(
             client,
             jumpClients,
             sftp,
+            clockOffset: getFileOpenPreferences().serverClockOffset ?? 0,
             reconnectPayload: storedReconnectPayload,
             intentionalClose: false,
           });
@@ -1209,6 +1212,7 @@ export async function listDirectory(sessionId: string, dirPath: string): Promise
     }
     throw err;
   }
+  const offset = sftpSessions.get(sessionId)?.clockOffset ?? 0;
   const entries: FileEntry[] = [];
 
   for (const item of rawList) {
@@ -1237,8 +1241,8 @@ export async function listDirectory(sessionId: string, dirPath: string): Promise
         {
           mode: attrs.mode,
           size: attrs.size,
-          mtimeMs: (attrs.mtime || 0) * 1000,
-          atimeMs: (attrs.atime || 0) * 1000,
+          mtimeMs: serverTimeMs(attrs.mtime, offset),
+          atimeMs: serverTimeMs(attrs.atime, offset),
           uid: attrs.uid,
           gid: attrs.gid,
           isDirectory: isDir,
@@ -1346,6 +1350,7 @@ export async function statPath(sessionId: string, targetPath: string, strict = f
 
     const sftp = getSftp(sessionId);
     const lst = await sftpCall<ssh2.Stats>((cb) => sftp.lstat(resolved, cb));
+    const offset = sftpSessions.get(sessionId)?.clockOffset ?? 0;
     const isLink = lst.isSymbolicLink();
     let symlinkTarget: string | undefined;
     let symlinkIsDir: boolean | undefined;
@@ -1363,8 +1368,8 @@ export async function statPath(sessionId: string, targetPath: string, strict = f
       {
         mode: lst.mode,
         size: lst.size,
-        mtimeMs: (lst.mtime || 0) * 1000,
-        atimeMs: (lst.atime || 0) * 1000,
+        mtimeMs: serverTimeMs(lst.mtime, offset),
+        atimeMs: serverTimeMs(lst.atime, offset),
         uid: lst.uid,
         gid: lst.gid,
         isDirectory: lst.isDirectory(),
@@ -1690,14 +1695,14 @@ export function createSessionReadStream(sessionId: string, filePath: string, opt
   return sftp.createReadStream(resolved, { highWaterMark: 64 * 1024, ...options });
 }
 
-export function createSessionWriteStream(sessionId: string, filePath: string, exclusive = false, mode = 0o666): Writable {
+export function createSessionWriteStream(sessionId: string, filePath: string, exclusive = false, mode = 0o666, start = 0): Writable {
   const canonical = strictCanonicalMutationPath(sessionId, filePath);
   assertAuthorizedMutation('write', sessionId, canonical);
   if (sessionId === LOCAL_SESSION_ID) {
-    return fs.createWriteStream(canonical, { highWaterMark: 64 * 1024, mode, flags: exclusive ? 'wx' : 'w' });
+    return fs.createWriteStream(canonical, { highWaterMark: 64 * 1024, mode, start, flags: start ? 'r+' : exclusive ? 'wx' : 'w' });
   }
   const sftp = getSftp(sessionId);
-  return sftp.createWriteStream(canonical, { highWaterMark: 64 * 1024, mode, flags: exclusive ? 'wx' : 'w' });
+  return sftp.createWriteStream(canonical, { highWaterMark: 64 * 1024, mode, start, flags: start ? 'r+' : exclusive ? 'wx' : 'w' });
 }
 
 function readStreamChunk(stream: Readable, maxBytes: number): Promise<Buffer> {

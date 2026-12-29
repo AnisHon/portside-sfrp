@@ -1,19 +1,20 @@
+import { TransferQueue, TransferSlot } from './transferQueue.ts';
+import { endpoint, matchSession, TransferHistory, validUpload, type TransferRecord } from './transferRecovery.ts';
+import { getFileOpenPreferences } from './preferences.ts';
+import type { StageControl } from './transferFiles.ts';
+import { decide } from './transferConflicts.ts';
+import { executeTransfer, executeUpload } from './transferExecution.ts';
 import { UPLOAD_RETENTION } from './uploadStorage.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Response } from 'express';
-import { hashFile, inspect, pathsFor, publish, stageFile, unchanged } from './transferFiles.ts';
-import type { ConflictAction, TransferJob, FileEntry } from '../src/shared/types.ts';
+import { pathsFor } from './transferFiles.ts';
+import type { ConflictAction, TransferJob } from '../src/shared/types.ts';
 import { type ActiveWriteGrant, bindJobToWriteGrant } from './safetyLock.ts';
-import {
-  createDirectory,
-  createSessionReadStream,
-  removeTransferEntry,
-  getSessionInfo,
-  joinSessionPath,
-  listDirectory,
-} from './sessionManager.ts';
+import { getSessionInfo } from './sessionManager.ts';
+
+export type Broadcast = (item: InternalJob, force?: boolean) => void;
 
 interface ConflictWaiter {
   resolve: (decision: { action: ConflictAction; applyToAll: boolean }) => void;
@@ -27,8 +28,10 @@ export interface TransferRetryMeta {
   targetDir: string;
 }
 
-interface InternalJob {
-  job: TransferJob;
+export interface InternalJob extends TransferRecord {
+  slot?: TransferSlot;
+  restored?: boolean;
+  persistedAt?: number;
   abortController: AbortController;
   conflictPolicy: ConflictAction | null;
   conflictWaiter?: ConflictWaiter;
@@ -39,6 +42,92 @@ interface InternalJob {
   lastBroadcastAt: number;
   lastSpeedSampleAt: number;
   lastSpeedSampleBytes: number;
+}
+
+const queue = new TransferQueue();
+let history: TransferHistory | undefined;
+
+export function restoreTransfers(store = new TransferHistory()) {
+  history = store;
+  for (const record of store.load()) {
+    if (jobs.has(record.job.id)) continue;
+    jobs.set(record.job.id, {
+      ...record, restored: true, abortController: new AbortController(), conflictPolicy: null,
+      lastBroadcastAt: 0, lastSpeedSampleAt: 0, lastSpeedSampleBytes: 0,
+    });
+  }
+}
+
+function persist(item: InternalJob) {
+  if (!history || jobs.get(item.job.id) !== item) return;
+  history.save(item);
+  item.persistedAt = Date.now();
+}
+
+export function refreshQueuePreferences() {
+  queue.configure(getFileOpenPreferences());
+}
+
+function allocate(item: InternalJob) {
+  refreshQueuePreferences();
+  const slot = new TransferSlot(queue, item.abortController.signal, () => {
+    if (item.slot === slot && item.job.status === 'queued') {
+      item.job.status = 'running';
+      broadcastJob(item, true);
+    }
+  });
+  item.slot = slot;
+  return slot;
+}
+
+export function setPaused(id: string, paused: boolean) {
+  const item = jobs.get(id);
+  if (!item?.slot || item.job.status !== (paused ? 'running' : 'paused')) return false;
+  item.job.status = paused ? 'paused' : 'queued';
+  item.job.speedBps = 0;
+  if (paused) item.slot.pause();
+  else {
+    item.lastSpeedSampleAt = Date.now();
+    item.lastSpeedSampleBytes = item.job.bytesTransferred;
+    item.slot.resume();
+    void item.slot.ready().catch(() => {});
+  }
+  broadcastJob(item, true);
+  return true;
+}
+
+function stageControl(item: InternalJob, source: string, mtime: number): StageControl {
+  const slot = item.slot!;
+  const previous = item.checkpoint?.source === source ? item.checkpoint : item.pendingCheckpoint;
+  return {
+    source, mtime, previous,
+    wait: bytes => slot.checkpoint(bytes),
+    resumed: bytes => {
+      item.job.resumedBytes = (item.job.resumedBytes ?? 0) + bytes;
+      item.lastSpeedSampleBytes += bytes;
+    },
+    save: point => {
+      if (point && item.checkpoint && item.checkpoint.source !== source) item.pendingCheckpoint = item.checkpoint;
+      if (item.pendingCheckpoint?.source === source) item.pendingCheckpoint = undefined;
+      item.checkpoint = point;
+      if (!point) item.job.temporaryBytes = item.job.kind === 'upload' ? item.job.totalBytes : 0;
+      if (point) persist(item);
+    },
+  };
+}
+
+function launch(item: InternalJob, grant: ActiveWriteGrant, run: () => Promise<void>) {
+  const bound = bindJobToWriteGrant(grant, () => cancelTransfer(item.job.id));
+  const slot = allocate(item);
+  item.activeGrantRelease = bound.release;
+  void bound.run(run).finally(() => {
+    slot.finish();
+    if (item.slot === slot) {
+      item.activeGrantRelease = undefined;
+      item.slot = undefined;
+    }
+    bound.release();
+  });
 }
 
 const jobs = new Map<string, InternalJob>();
@@ -71,12 +160,13 @@ export function registerTransferSseClient(res: Response): void {
 }
 
 function broadcastJob(internal: InternalJob, force = false): void {
+  if (jobs.get(internal.job.id) !== internal) return;
   const now = Date.now();
   if (!force && now - internal.lastBroadcastAt < 120) return;
 
   // Update speed & ETA
   const elapsedMs = now - internal.lastSpeedSampleAt;
-  if (elapsedMs >= 250) {
+  if (internal.job.status === 'running' && elapsedMs >= 250) {
     const deltaBytes = Math.max(0, internal.job.bytesTransferred - internal.lastSpeedSampleBytes);
     const instSpeed = (deltaBytes / elapsedMs) * 1000;
     internal.job.speedBps = internal.job.speedBps > 0
@@ -94,6 +184,7 @@ function broadcastJob(internal: InternalJob, force = false): void {
   internal.job.updatedAt = now;
   internal.lastBroadcastAt = now;
 
+  if (internal.job.status !== 'running' || now - (internal.persistedAt ?? 0) >= 1000) persist(internal);
   const payload = `event: update\ndata: ${JSON.stringify(internal.job)}\n\n`;
   for (const client of sseClients) {
     try {
@@ -112,7 +203,7 @@ export function listTransfers(): TransferJob[] {
 
 export function cancelTransfer(jobId: string): boolean {
   const internal = jobs.get(jobId);
-  if (!internal || !['queued', 'conflict', 'running'].includes(internal.job.status)) return false;
+  if (!internal || !['queued', 'conflict', 'running', 'paused', 'interrupted'].includes(internal.job.status)) return false;
   internal.abortController.abort();
   if (internal.conflictWaiter) {
     internal.conflictWaiter.resolve({ action: 'skip', applyToAll: true });
@@ -133,30 +224,39 @@ export function resolveTransferConflict(
   applyToAll: boolean
 ): boolean {
   const internal = jobs.get(jobId);
-  if (!internal || !internal.conflictWaiter) return false;
-  if (action === 'merge' && !internal.job.conflict?.directories) return false;
-  if (action === 'overwrite' && internal.job.conflict?.directories && !internal.job.conflict.canReplace) return false;
-  const waiter = internal.conflictWaiter;
-  internal.conflictWaiter = undefined;
-  internal.job.conflict = undefined;
-  internal.job.status = 'running';
-  if (applyToAll && action !== 'merge') {
-    internal.conflictPolicy = action;
-  }
-  broadcastJob(internal, true);
-  waiter.resolve({ action, applyToAll });
-  return true;
+  return decide(internal, action, applyToAll, broadcastJob);
 }
 
 export function getTransferRetryMeta(jobId: string): TransferRetryMeta | null {
   const internal = jobs.get(jobId);
-  if (!internal || !internal.retryFn || !internal.retryMeta) return null;
+  if (!internal || internal.job.retryExpired) return null;
+  if (internal.restored) {
+    const { job, source, target } = internal;
+    const sessionId = matchSession(target);
+    const sourceSessionId = matchSession(source);
+    if (!['failed', 'cancelled', 'interrupted'].includes(job.status) || !sessionId || job.kind === 'download') return null;
+    if (sourceSessionId === sessionId && job.sourceSessionId !== job.targetSessionId) return null;
+    if (job.kind === 'upload' ? !validUpload(internal.files) : !sourceSessionId || !job.sourcePaths?.length) return null;
+    return { operation: job.kind, sessionId, sourceSessionId, sourcePaths: job.sourcePaths, targetDir: job.targetPath };
+  }
+  if (!internal.retryFn || !internal.retryMeta) return null;
+  if (internal.target !== endpoint(internal.retryMeta.sessionId) ||
+      internal.source !== endpoint(internal.retryMeta.sourceSessionId)) return null;
   if (internal.job.status !== 'failed' && internal.job.status !== 'cancelled') return null;
   return internal.retryMeta;
 }
 
 export function retryTransfer(jobId: string, grant: ActiveWriteGrant): boolean {
   const internal = jobs.get(jobId);
+  if (internal?.restored) {
+    const meta = getTransferRetryMeta(jobId);
+    if (!meta || meta.sessionId !== grant.sessionId || meta.sourceSessionId !== grant.sourceSessionId) return false;
+    const target = { targetSessionId: meta.sessionId, targetDir: meta.targetDir };
+    if (meta.operation === 'upload') startUploadBatchJob({ ...target, files: internal.files! }, grant, internal);
+    else startCopyOrMoveJob({ ...target, mode: meta.operation, sourceSessionId: meta.sourceSessionId!,
+      sourcePaths: meta.sourcePaths! }, grant, internal);
+    return true;
+  }
   if (!internal || !internal.retryFn || internal.activeGrantRelease) return false;
   if (internal.job.status !== 'failed' && internal.job.status !== 'cancelled') return false;
 
@@ -167,6 +267,9 @@ export function retryTransfer(jobId: string, grant: ActiveWriteGrant): boolean {
   internal.job.bytesTransferred = 0;
   internal.job.filesCompleted = 0;
   internal.job.skipped = 0;
+  internal.job.verifiedFiles = 0;
+  internal.job.resumedBytes = 0;
+  internal.job.temporaryBytes = internal.job.kind === 'upload' ? internal.job.totalBytes : 0;
   internal.job.speedBps = 0;
   internal.job.etaSeconds = null;
   internal.lastSpeedSampleAt = Date.now();
@@ -185,6 +288,10 @@ export function clearCompletedTransfers(): void {
       item.job.status === 'failed'
     ) {
       item.cleanupFn?.();
+      if (item.restored && validUpload(item.files)) {
+        for (const file of item.files!) fs.promises.unlink(file.tempPath).catch(() => {});
+      }
+      history?.remove(id);
       jobs.delete(id);
     }
   }
@@ -199,53 +306,6 @@ export function clearCompletedTransfers(): void {
   }
 }
 
-async function waitForConflictDecision(
-  internal: InternalJob,
-  sourcePath: string,
-  targetPath: string,
-  sourceSize: number,
-  targetSize: number,
-  targetMtime: number,
-  directories = false,
-  canReplace = false
-): Promise<ConflictAction> {
-  internal.abortController.signal.throwIfAborted();
-  if (internal.conflictPolicy) {
-    return directories && internal.conflictPolicy === 'overwrite' ? 'merge' : internal.conflictPolicy;
-  }
-
-  internal.job.status = 'conflict';
-  internal.job.speedBps = 0;
-  internal.job.etaSeconds = null;
-  internal.job.conflict = {
-    sourcePath,
-    targetPath,
-    fileName: pathsFor(internal.job.targetSessionId!).basename(targetPath),
-    directories, canReplace,
-    sourceSize,
-    targetSize,
-    targetMtime,
-  };
-  broadcastJob(internal, true);
-
-  const decision = await new Promise<{ action: ConflictAction; applyToAll: boolean }>((resolve) => {
-    internal.conflictWaiter = { resolve };
-  });
-  return decision.action;
-}
-
-async function findAvailableName(sessionId: string, targetPath: string): Promise<string> {
-  const dir = pathsFor(sessionId).dirname(targetPath);
-  const ext = pathsFor(sessionId).extname(targetPath);
-  const base = pathsFor(sessionId).basename(targetPath, ext);
-  for (let i = 1; i < 1000; i++) {
-    const candidate = joinSessionPath(sessionId, dir, `${base} (${i})${ext}`);
-    const exists = await inspect(sessionId, candidate);
-    if (!exists) return candidate;
-  }
-  return joinSessionPath(sessionId, dir, `${base}-${Date.now()}${ext}`);
-}
-
 export function startCopyOrMoveJob(
   params: {
     sourceSessionId: string;
@@ -255,9 +315,10 @@ export function startCopyOrMoveJob(
     mode: 'copy' | 'move';
     conflictPolicy?: ConflictAction;
   },
-  grant: ActiveWriteGrant
+  grant: ActiveWriteGrant,
+  restored?: TransferRecord
 ): TransferJob {
-  const id = `xfer-${crypto.randomUUID()}`;
+  const id = restored?.job.id ?? `xfer-${crypto.randomUUID()}`;
   const now = Date.now();
   const srcInfo = getSessionInfo(params.sourceSessionId);
   const dstInfo = getSessionInfo(params.targetSessionId);
@@ -268,8 +329,11 @@ export function startCopyOrMoveJob(
       : `${params.sourcePaths.length} 个项目`;
 
   const internal: InternalJob = {
+    source: endpoint(params.sourceSessionId), target: endpoint(params.targetSessionId),
+    checkpoint: restored?.checkpoint, pendingCheckpoint: restored?.pendingCheckpoint,
     job: {
       id,
+      backups: restored?.job.backups,
       kind: params.mode,
       label,
       sourceLabel: srcInfo?.label ?? params.sourceSessionId,
@@ -298,112 +362,10 @@ export function startCopyOrMoveJob(
 
   const run = async () => {
     try {
-      internal.job.status = 'running';
-      broadcastJob(internal, true);
+      await internal.slot!.checkpoint();
 
-      const { sourceSessionId: src, targetSessionId: dst, mode } = params;
-      const { job } = internal;
-      const { signal } = internal.abortController;
-      const moving = mode === 'move';
-      const nativeMove = moving && src === dst;
-      const verified: { entry: FileEntry; destination: string; digest: string }[] = [];
-      const directories: string[] = [];
-      job.totalBytes = 0;
-      job.totalFiles = 0;
-      job.skipped = 0;
-      job.backups ??= [];
-
-      const transfer = async (entry: FileEntry, dest: string, root: boolean): Promise<void> => {
-        signal.throwIfAborted();
-        const source = entry.path;
-        const directory = entry.kind === 'directory';
-        const paths = pathsFor(src);
-        if (src === dst) {
-          const relative = paths.relative(source, dest);
-          if (!relative) {
-            if (moving) return;
-            dest = await findAvailableName(dst, dest);
-          } else if (directory && relative !== '..' && !relative.startsWith('..' + paths.sep) && !paths.isAbsolute(relative)) {
-            throw new Error('不能将目录传输到自身的子目录');
-          }
-        }
-        let existing = await inspect(dst, dest);
-        let merge = false;
-        if (existing) {
-          const bothDirs = directory && existing.kind === 'directory';
-          const action = bothDirs && !root ? 'merge' : await waitForConflictDecision(
-            internal, source, dest, entry.size, existing.size, existing.mtime, bothDirs, nativeMove && bothDirs
-          );
-          signal.throwIfAborted();
-          if (action === 'skip') {
-            job.skipped = (job.skipped ?? 0) + 1;
-            return;
-          }
-          if (action === 'rename') {
-            dest = await findAvailableName(dst, dest);
-            existing = null;
-          } else if (bothDirs) {
-            merge = action === 'merge' || !nativeMove;
-          } else if (directory || existing.kind !== 'file' || entry.kind !== 'file') {
-            throw new Error(`目标类型不兼容：${dest}`);
-          }
-        }
-
-        job.currentFile = entry.name;
-        signal.throwIfAborted();
-        if (nativeMove && !merge) {
-          job.totalFiles++;
-          const backup = await publish(dst, source, dest, existing, signal);
-          if (backup) job.backups!.push(backup);
-          job.filesCompleted++;
-        } else if (directory) {
-          if (!existing) await createDirectory(dst, dest);
-          const { entries } = await listDirectory(src, source);
-          for (const child of entries) {
-            await transfer(child, joinSessionPath(dst, dest, child.name), false);
-          }
-          if (moving) directories.push(source);
-        } else {
-          if (entry.kind !== 'file') throw new Error(`不能跨目录复制符号链接：${source}`);
-          job.totalFiles++;
-          job.totalBytes += entry.size;
-          const digest = await stageFile(dst, dest, existing, entry.size,
-            () => createSessionReadStream(src, source), signal, bytes => {
-              job.bytesTransferred += bytes;
-              broadcastJob(internal, false);
-            });
-          if (moving) verified.push({ entry, destination: dest, digest });
-          job.filesCompleted++;
-        }
-        broadcastJob(internal, true);
-      };
-
-      for (const source of params.sourcePaths) {
-        const entry = await inspect(src, source);
-        if (!entry) throw new Error(`源路径不存在：${source}`);
-        await transfer(entry, joinSessionPath(dst, params.targetDir, pathsFor(src).basename(source)), true);
-      }
-
-      // Defer source deletion until the whole batch has copied successfully.
-      for (const { entry, destination, digest } of verified) {
-        const target = await inspect(dst, destination);
-        if (target?.kind !== 'file' || !unchanged(entry, await inspect(src, entry.path)) ||
-            await hashFile(dst, destination, signal) !== digest ||
-            await hashFile(src, entry.path, signal) !== digest ||
-            !unchanged(target, await inspect(dst, destination)) ||
-            !unchanged(entry, await inspect(src, entry.path))) {
-          throw new Error(`文件已变化，保留源文件：${entry.path}`);
-        }
-        signal.throwIfAborted();
-        await removeTransferEntry(src, entry.path);
-      }
-      for (const directory of directories) {
-        signal.throwIfAborted();
-        if ((await listDirectory(src, directory)).entries.length) continue;
-        signal.throwIfAborted();
-        await removeTransferEntry(src, directory, true);
-      }
-      signal.throwIfAborted();
+      await executeTransfer(params, internal, broadcastJob, stageControl);
+      internal.pendingCheckpoint = undefined;
       internal.job.status = 'completed';
       internal.job.speedBps = 0;
       internal.job.etaSeconds = 0;
@@ -421,18 +383,7 @@ export function startCopyOrMoveJob(
     }
   };
 
-  const launchWithGrant = (activeGrant: ActiveWriteGrant) => {
-    const bound = bindJobToWriteGrant(activeGrant, () => {
-      cancelTransfer(id);
-    });
-    internal.activeGrantRelease = bound.release;
-    void bound.run(run).finally(() => {
-      if (internal.activeGrantRelease === bound.release) {
-        internal.activeGrantRelease = undefined;
-      }
-      bound.release();
-    });
-  };
+  const launchWithGrant = (activeGrant: ActiveWriteGrant) => launch(internal, activeGrant, run);
 
   internal.retryFn = launchWithGrant;
   internal.retryMeta = {
@@ -461,9 +412,10 @@ export function startUploadBatchJob(
     files: UploadedTempFile[];
     conflictPolicy?: ConflictAction;
   },
-  grant: ActiveWriteGrant
+  grant: ActiveWriteGrant,
+  restored?: TransferRecord
 ): TransferJob {
-  const id = `xfer-${crypto.randomUUID()}`;
+  const id = restored?.job.id ?? `xfer-${crypto.randomUUID()}`;
   const now = Date.now();
   const dstInfo = getSessionInfo(params.targetSessionId);
   const totalBytes = params.files.reduce((acc, f) => acc + f.size, 0);
@@ -474,8 +426,11 @@ export function startUploadBatchJob(
       : `上传 ${params.files.length} 个文件`;
 
   const internal: InternalJob = {
+    target: endpoint(params.targetSessionId), files: params.files,
+    checkpoint: restored?.checkpoint, pendingCheckpoint: restored?.pendingCheckpoint,
     job: {
       id,
+      temporaryBytes: totalBytes,
       kind: 'upload',
       label,
       sourceLabel: '本地拖拽 / 浏览器上传',
@@ -502,6 +457,8 @@ export function startUploadBatchJob(
   let expiry: NodeJS.Timeout | undefined;
   const cleanupTempFiles = () => {
     clearTimeout(expiry);
+    internal.files = undefined;
+    internal.job.temporaryBytes = 0;
     internal.retryFn = undefined;
     internal.retryMeta = undefined;
     if (internal.job.status !== 'completed') internal.job.retryExpired = true;
@@ -513,68 +470,15 @@ export function startUploadBatchJob(
   const run = async () => {
     clearTimeout(expiry);
     try {
-      internal.job.status = 'running';
-      broadcastJob(internal, true);
+      await internal.slot!.checkpoint();
 
-      for (const file of params.files) {
-        if (internal.abortController.signal.aborted) throw new Error('已取消上传');
-
-        // Sanitize relative path segments to prevent directory traversal
-        const segments = file.relativePath
-          .replace(/\\/g, '/')
-          .split('/')
-          .filter((seg) => seg && seg !== '.' && seg !== '..');
-        if (segments.length === 0) continue;
-
-        let currentDir = params.targetDir;
-        for (let i = 0; i < segments.length - 1; i++) {
-          currentDir = joinSessionPath(params.targetSessionId, currentDir, segments[i]);
-          await createDirectory(params.targetSessionId, currentDir);
-        }
-
-        const fileName = segments[segments.length - 1];
-        let destPath = joinSessionPath(params.targetSessionId, currentDir, fileName);
-
-        const existing = await inspect(params.targetSessionId, destPath);
-        if (existing) {
-          const action = await waitForConflictDecision(
-            internal,
-            file.relativePath,
-            destPath,
-            file.size,
-            existing.size,
-            existing.mtime
-          );
-          internal.abortController.signal.throwIfAborted();
-          if (action === 'skip') {
-            internal.job.skipped = (internal.job.skipped ?? 0) + 1;
-            internal.job.filesCompleted++;
-            broadcastJob(internal, true);
-            continue;
-          }
-          if (action === 'rename') {
-            destPath = await findAvailableName(params.targetSessionId, destPath);
-          }
-        }
-
-        internal.job.currentFile = file.relativePath;
-        broadcastJob(internal, true);
-
-        await stageFile(params.targetSessionId, destPath, existing?.path === destPath ? existing : null,
-          file.size, () => fs.createReadStream(file.tempPath), internal.abortController.signal, bytes => {
-            internal.job.bytesTransferred += bytes;
-            broadcastJob(internal, false);
-          });
-        internal.job.filesCompleted++;
-        broadcastJob(internal, true);
-      }
-
-      internal.abortController.signal.throwIfAborted();
+      await executeUpload(params, internal, broadcastJob, stageControl);
+      internal.pendingCheckpoint = undefined;
       internal.job.status = 'completed';
       internal.job.speedBps = 0;
       internal.job.etaSeconds = 0;
-      broadcastJob(internal, true);
       cleanupTempFiles();
+      broadcastJob(internal, true);
     } catch (err) {
       if (internal.abortController.signal.aborted) {
         internal.job.status = 'cancelled';
@@ -594,18 +498,7 @@ export function startUploadBatchJob(
     }
   };
 
-  const launchWithGrant = (activeGrant: ActiveWriteGrant) => {
-    const bound = bindJobToWriteGrant(activeGrant, () => {
-      cancelTransfer(id);
-    });
-    internal.activeGrantRelease = bound.release;
-    void bound.run(run).finally(() => {
-      if (internal.activeGrantRelease === bound.release) {
-        internal.activeGrantRelease = undefined;
-      }
-      bound.release();
-    });
-  };
+  const launchWithGrant = (activeGrant: ActiveWriteGrant) => launch(internal, activeGrant, run);
 
   internal.cleanupFn = cleanupTempFiles;
   internal.retryFn = launchWithGrant;
@@ -629,6 +522,7 @@ export function trackStreamDownloadJob(params: {
 }): {
   job: TransferJob;
   signal: AbortSignal;
+  wait: (bytes?: number) => Promise<void>;
   addBytes: (n: number) => void;
   complete: () => void;
   fail: (msg: string) => void;
@@ -647,7 +541,7 @@ export function trackStreamDownloadJob(params: {
       sourceSessionId: params.sourceSessionId,
       sourcePath: params.sourcePath,
       targetPath: params.label,
-      status: 'running',
+      status: 'queued',
       bytesTransferred: 0,
       totalBytes: params.totalBytes,
       filesCompleted: 0,
@@ -668,7 +562,9 @@ export function trackStreamDownloadJob(params: {
   jobs.set(id, internal);
   broadcastJob(internal, true);
 
+  const slot = allocate(internal);
   return {
+    wait: bytes => slot.checkpoint(bytes),
     job: internal.job,
     signal: internal.abortController.signal,
     addBytes: (n: number) => {
@@ -677,7 +573,8 @@ export function trackStreamDownloadJob(params: {
       broadcastJob(internal, false);
     },
     complete: () => {
-      if (internal.job.status !== 'running') return;
+      if (!['running', 'paused', 'queued'].includes(internal.job.status)) return;
+      slot.finish();
       internal.job.status = 'completed';
       internal.job.filesCompleted = internal.job.totalFiles;
       internal.job.speedBps = 0;
@@ -685,7 +582,8 @@ export function trackStreamDownloadJob(params: {
       broadcastJob(internal, true);
     },
     fail: (msg: string) => {
-      if (internal.job.status !== 'running') return;
+      if (!['running', 'paused', 'queued'].includes(internal.job.status)) return;
+      slot.finish();
       internal.job.status = 'failed';
       internal.job.error = msg;
       internal.job.speedBps = 0;

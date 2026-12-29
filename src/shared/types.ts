@@ -116,7 +116,7 @@ export interface TransferJob {
   sourcePath?: string;
   sourcePaths?: string[];
   targetPath: string;
-  status: 'queued' | 'running' | 'conflict' | 'completed' | 'failed' | 'cancelled';
+  status: 'queued' | 'paused' | 'interrupted' | 'running' | 'conflict' | 'completed' | 'failed' | 'cancelled';
   bytesTransferred: number;
   totalBytes: number;
   filesCompleted: number;
@@ -126,6 +126,9 @@ export interface TransferJob {
   etaSeconds: number | null;
   error?: string;
   conflict?: TransferConflict;
+  temporaryBytes?: number;
+  verifiedFiles?: number;
+  resumedBytes?: number;
   retryExpired?: boolean;
   skipped?: number;
   backups?: string[];
@@ -243,6 +246,11 @@ export interface FileOpenPreferences {
   revealAfterDownload?: boolean;
   startSplit?: boolean;
   foldersFirst?: boolean;
+  transferConcurrency?: number;
+  bandwidthKiB?: number;
+  keepaliveSeconds?: number;
+  reconnectAttempts?: number;
+  serverClockOffset?: number;
   expandTransfers?: boolean;
   mediaVolume?: number;
   theme?: ThemeMode;

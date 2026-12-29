@@ -8,6 +8,8 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Pause,
+  Play,
   RotateCcw,
   Search,
   Trash2,
@@ -25,6 +27,7 @@ interface TransferDrawerProps {
   expanded: boolean;
   onToggleExpand: () => void;
   onCancel: (id: string) => void;
+  onPause: (id: string, paused: boolean) => void;
   onRetry: (id: string) => void;
   onCancelSearch: (id: string) => void;
   onClearCompleted: () => void;
@@ -41,6 +44,7 @@ export function TransferDrawer({
   expanded,
   onToggleExpand,
   onCancel,
+  onPause,
   onRetry,
   onCancelSearch,
   onClearCompleted,
@@ -50,8 +54,9 @@ export function TransferDrawer({
   const [applyToAllMap, setApplyToAllMap] = useState<Record<string, boolean>>({});
 
   const activeTransferCount = jobs.filter(
-    (j) => j.status === 'running' || j.status === 'queued' || j.status === 'conflict'
+    (j) => j.status === 'running' || j.status === 'queued' || j.status === 'paused' || j.status === 'interrupted' || j.status === 'conflict'
   ).length;
+  const temporaryBytes = jobs.reduce((sum, job) => sum + (job.temporaryBytes ?? 0), 0);
   const activeSearchCount = searchJobs.filter((s) => s.status === 'running').length;
   const activeCount = activeTransferCount + activeSearchCount;
   const totalCount = jobs.length + searchJobs.length;
@@ -85,6 +90,10 @@ export function TransferDrawer({
 
   const renderStatusLabel = (job: TransferJob) => {
     switch (job.status) {
+      case 'paused':
+        return t('transferDrawer.paused');
+      case 'interrupted':
+        return t('transferDrawer.interrupted');
       case 'queued':
         return t('transferDrawer.statusQueued');
       case 'running':
@@ -219,6 +228,7 @@ export function TransferDrawer({
                 ? t('transferDrawer.activeCount', { count: activeCount })
                 : t('transferDrawer.allDone')}{' '}
               · {t('transferDrawer.totalCount', { count: totalCount })}
+              {temporaryBytes > 0 && <span>· {t('transferDrawer.tempUsage', { size: formatBytes(temporaryBytes) })}</span>}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -296,7 +306,7 @@ export function TransferDrawer({
                             />
                           )}
                         </div>
-                        <span className="text-[11px] font-mono tabular-nums text-slate-500 w-24 text-right truncate">
+                        <span title={renderSearchStatusLabel(job)} className="text-[11px] font-mono tabular-nums text-slate-500 w-24 text-right truncate">
                           {renderSearchStatusLabel(job)}
                         </span>
                       </div>
@@ -393,9 +403,14 @@ export function TransferDrawer({
                           }`}
                         />
                       </div>
-                      <span className="text-[11px] font-mono tabular-nums text-slate-500 w-24 text-right truncate">
+                      <span title={renderStatusLabel(job)} className="text-[11px] font-mono tabular-nums text-slate-500 w-24 text-right truncate">
                         {job.status === 'running' ? `${pct}%` : renderStatusLabel(job)}
                       </span>
+                    </div>
+                    <div className="flex gap-3 flex-wrap text-[11px] text-slate-500">
+                      {!!job.temporaryBytes && <span>{t('transferDrawer.tempUsage', { size: formatBytes(job.temporaryBytes) })}</span>}
+                      {!!job.verifiedFiles && <span>{t('transferDrawer.verifiedFiles', { count: job.verifiedFiles })}</span>}
+                      {!!job.resumedBytes && <span>{t('transferDrawer.resumedBytes', { size: formatBytes(job.resumedBytes) })}</span>}
                     </div>
                   </div>
 
@@ -417,17 +432,24 @@ export function TransferDrawer({
                         </button>}
                       </>
                     )}
-                    {job.status === 'cancelled' && job.kind !== 'download' && !job.retryExpired && (
+                    {(job.status === 'running' || job.status === 'paused') && (
+                      <button type="button" className="rounded p-1 hover:bg-slate-200 dark:hover:bg-slate-700"
+                        onClick={() => onPause(job.id, job.status === 'running')}
+                        title={t(job.status === 'paused' ? 'transferDrawer.resumeTask' : 'transferDrawer.pauseTask')}>
+                        {job.status === 'paused' ? <Play size={14} /> : <Pause size={14} />}
+                      </button>
+                    )}
+                    {(job.status === 'cancelled' || job.status === 'interrupted') && job.kind !== 'download' && !job.retryExpired && (
                       <button
                         type="button"
                         onClick={() => onRetry(job.id)}
-                        title={t('transferDrawer.restartTooltip')}
+                        title={t(job.status === 'interrupted' ? 'transferDrawer.recoverTask' : 'transferDrawer.restartTooltip')}
                         className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
                       >
                         <RotateCcw size={13.5} />
                       </button>
                     )}
-                    {(job.status === 'running' || job.status === 'queued' || job.status === 'conflict') && (
+                    {(job.status === 'running' || job.status === 'paused' || job.status === 'interrupted' || job.status === 'queued' || job.status === 'conflict') && (
                       <button
                         type="button"
                         onClick={() => onCancel(job.id)}

@@ -16,7 +16,7 @@ import type {
   ThemeMode,
 } from '../src/shared/types.ts';
 
-import { defaultPreferences as defaults } from '../src/shared/preferences.ts';
+import { defaultPreferences as defaults, transferRanges } from '../src/shared/preferences.ts';
 import languages from '../src/i18n/languages.json' with { type: 'json' };
 
 const CONFIG_DIR = path.join(os.homedir(), '.config', 'portside-sftp');
@@ -158,7 +158,18 @@ function normalize(raw: Partial<FileOpenPreferences>): FileOpenPreferences {
     if (key && VALID_OPEN_MODES.has(mode)) extensionMap[key] = mode;
   }
 
+  function integer(key: keyof typeof transferRanges) {
+    const n = raw[key];
+    const [min, max] = transferRanges[key];
+    return typeof n === 'number' && Number.isFinite(n)
+      ? Math.min(max, Math.max(min, Math.round(n))) : defaults[key];
+  }
   return {
+    transferConcurrency: integer('transferConcurrency'),
+    bandwidthKiB: integer('bandwidthKiB'),
+    keepaliveSeconds: integer('keepaliveSeconds'),
+    reconnectAttempts: integer('reconnectAttempts'),
+    serverClockOffset: integer('serverClockOffset'),
     extensionMap,
     fallbackTextMode: raw.fallbackTextMode === 'editor' ? 'editor' : defaults.fallbackTextMode,
     locale: typeof raw.locale === 'string' && Object.hasOwn(languages, raw.locale) ? raw.locale : undefined,

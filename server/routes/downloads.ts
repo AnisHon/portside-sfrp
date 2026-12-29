@@ -1,3 +1,4 @@
+import { Transform } from 'node:stream';
 import { once } from 'node:events';
 import type { FileEntry } from '../../src/shared/types.ts';
 import { pathsFor } from '../transferFiles.ts';
@@ -15,6 +16,17 @@ import { getErrorMessage } from './helpers.ts';
 
 function sanitizeDownloadFilename(name: string): string {
   return name.replace(/[\r\n"\\/]/g, '_') || 'download';
+}
+
+function meter(tracker: ReturnType<typeof trackStreamDownloadJob>) {
+  return new Transform({
+    transform(chunk, _, done) {
+      tracker.wait(chunk.length).then(() => {
+        tracker.addBytes(chunk.length);
+        done(null, chunk);
+      }, done);
+    },
+  });
 }
 
 function bindDownload(res: express.Response, tracker: ReturnType<typeof trackStreamDownloadJob>, stop: () => void) {
@@ -244,12 +256,21 @@ export function registerDownloadRoutes(app: express.Express): void {
 
       if (tracker) bindDownload(res, tracker, () => rs.destroy());
       else res.once('close', () => rs.destroy());
-      rs.on('data', (chunk: Buffer) => tracker?.addBytes(chunk.length));
+
       rs.once('error', err => {
         tracker?.fail(err.message);
         res.destroy();
       });
-      rs.pipe(res);
+      if (tracker) {
+        try {
+          await tracker.wait();
+          const throttle = meter(tracker);
+          throttle.on('error', () => res.destroy());
+          rs.pipe(throttle).pipe(res);
+        } catch {
+          rs.destroy();
+        }
+      } else rs.pipe(res);
     } catch (err) {
       res.status(400).json({ error: getErrorMessage(err) });
     }
@@ -289,16 +310,18 @@ export function registerDownloadRoutes(app: express.Express): void {
         archive.destroy();
       };
       const fail = (err: unknown) => {
-        if (tracker.job.status !== 'running') return;
+        if (tracker.signal.aborted || tracker.job.status === 'failed') return;
         tracker.fail(getErrorMessage(err));
         stop();
         res.destroy();
       };
       bindDownload(res, tracker, stop);
-      archive.on('data', (chunk: Buffer) => tracker.addBytes(chunk.length));
+      const throttle = meter(tracker);
+      throttle.on('error', fail);
       archive.on('error', fail);
-      archive.pipe(res);
+      archive.pipe(throttle).pipe(res);
       try {
+        await tracker.wait();
         for (const p of paths) {
           tracker.signal.throwIfAborted();
           const st = await statPath(sessionId, p, true);

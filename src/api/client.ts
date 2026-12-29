@@ -152,8 +152,12 @@ export const api = {
     return requestJson('/api/preferences');
   },
 
-  savePreferences(prefs: FileOpenPreferences): Promise<FileOpenPreferences> {
-    if (window.portsideDesktop) return window.portsideDesktop.savePreferences(prefs);
+  async savePreferences(prefs: FileOpenPreferences): Promise<FileOpenPreferences> {
+    if (window.portsideDesktop) {
+      const saved = await window.portsideDesktop.savePreferences(prefs);
+      await requestJson('/api/transfers/preferences', { method: 'POST' });
+      return saved;
+    }
     return requestJson('/api/preferences', {
       method: 'PUT',
       body: JSON.stringify(prefs),
@@ -377,6 +381,16 @@ export const api = {
       headers: grantHeaders(params.grantToken),
       body: form,
     });
+  },
+
+  setTransferPaused(id: string, paused: boolean): Promise<{ ok: boolean }> {
+    return requestJson(`/api/transfers/${encodeURIComponent(id)}/pause`, {
+      method: 'POST', body: JSON.stringify({ paused }),
+    });
+  },
+
+  retryTarget(id: string): Promise<{ sessionId: string; sourceSessionId?: string } | null> {
+    return requestJson(`/api/transfers/${encodeURIComponent(id)}/retry`);
   },
 
   cancelTransfer(id: string): Promise<{ ok: boolean }> {
