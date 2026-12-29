@@ -258,6 +258,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                 <span className="font-mono tabular-nums">{width} × {height} px</span>
               </div>
             )}
+            {meta && <button className="text-blue-500 hover:underline" onClick={() =>
+              void navigator.clipboard.writeText(JSON.stringify(meta, null, 2)).catch(() => {})}>{t('tools.copyMeta')}</button>}
             {meta?.format && (
               <div className="flex justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">{t('media.format')}</span>

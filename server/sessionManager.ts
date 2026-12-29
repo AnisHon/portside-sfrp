@@ -1,6 +1,7 @@
+import { searchFilter } from '../src/shared/fileTools.ts';
 import { getFileOpenPreferences } from './preferences.ts';
 import { keepaliveOptions, serverTimeMs } from '../src/shared/connectionPolicy.ts';
-import { isOffice } from '../src/shared/office.ts';
+import { isDatabase, isOffice } from '../src/shared/office.ts';
 import { parseOffice } from './office.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -2013,14 +2014,14 @@ export async function previewFile(
   };
 
   const extension = entry.extension.toLowerCase();
-  if (forcedMode === 'office' || (forcedMode === 'auto' && isOffice(extension))) {
+  if (forcedMode === 'office' || (forcedMode === 'auto' && (isOffice(extension) || isDatabase(extension)))) {
     const hardLimit = 20 * 1024 * 1024;
     const confirmThreshold = 5 * 1024 * 1024;
     const info = { kind: 'office' as const, size: entry.size, mimeType, editable: false,
       truncated: false, hardLimit, confirmThreshold };
     if (entry.size > hardLimit) return { ...info, policy: 'reject' };
     if (!confirmed && entry.size > confirmThreshold) return { ...info, policy: 'confirm' };
-    if (!isOffice(extension)) return { ...info, policy: 'load' };
+    if (!isOffice(extension) && !isDatabase(extension)) return { ...info, policy: 'load' };
     signal?.throwIfAborted();
     const bytes = await readByteRange(sessionId, entry.path, 0, entry.size, entry.size);
     const office = await parseOffice(bytes, extension, signal);
@@ -2197,7 +2198,8 @@ export async function previewFileChunk(
   }
 
   // Enforce hard limit for text/code/markdown scroll chunking
-  if (entry.size > PREVIEW_LIMITS.TEXT_HARD_LIMIT) {
+  const tail = entry.extension === 'log' && safeOffset === Math.max(0, entry.size - 65536) && requestedLength === 65536;
+  if (!tail && entry.size > PREVIEW_LIMITS.TEXT_HARD_LIMIT) {
     throw new Error('文件超过预览上限，请下载后查看');
   }
 
@@ -2242,6 +2244,7 @@ export async function searchDirectory(
 ): Promise<SearchResultEntry[]> {
   const root = resolvePathForSession(sessionId, basePath);
   const needle = query.trim().toLowerCase();
+  const matchesEntry = searchFilter(needle);
   if (!needle) return [];
 
   const results: SearchResultEntry[] = [];
@@ -2265,7 +2268,7 @@ export async function searchDirectory(
     for (const entry of listing) {
       if (signal?.aborted) break;
       if (!includeHidden && entry.hidden) continue;
-      if (entry.name.toLowerCase().includes(needle)) {
+      if (matchesEntry(entry)) {
         const rel = entry.path.startsWith(root)
           ? entry.path.slice(root.length).replace(/^[/\\]+/, '')
           : entry.name;

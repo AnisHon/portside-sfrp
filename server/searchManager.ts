@@ -1,3 +1,4 @@
+import { searchFilter } from '../src/shared/fileTools.ts';
 import crypto from 'node:crypto';
 import type { Response } from 'express';
 import type { FileEntry, SearchJob, SearchResultEntry } from '../src/shared/types.ts';
@@ -136,6 +137,7 @@ export function startSearchJob(params: {
   includeHidden: boolean;
 }): SearchJob {
   const needle = params.query.trim().toLowerCase();
+  const matchesEntry = searchFilter(needle);
   if (!needle) {
     throw new Error('Search query cannot be empty');
   }
@@ -229,7 +231,7 @@ export function startSearchJob(params: {
 
           internal.job.filesScanned++;
 
-          if (entry.name.toLowerCase().includes(needle)) {
+          if (matchesEntry(entry)) {
             const rel = entry.path.startsWith(root)
               ? entry.path.slice(root.length).replace(/^[/\\]+/, '')
               : entry.name;

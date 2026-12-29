@@ -68,3 +68,41 @@ test('DOCX keeps Chinese text, emphasis and table contents', async () => {
   assert.match(result.html, /<strong>测试标题<\/strong>/);
   assert.match(result.html, /<table>.*单元格.*<\/table>/);
 });
+
+test('SQLite sample handles quoted identifiers, integers and blobs without writing to the database', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'ps-sqlite-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'example.db');
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE "a""b" (id INTEGER, data BLOB);
+    INSERT INTO "a""b" VALUES (9223372036854775807, x'00');`);
+  db.close();
+  const result = await previewFile('local', file, 'auto');
+  assert.deepEqual(result.office.sheets[0].rows, [['9223372036854775807', '[BLOB]']]);
+});
+
+test('CSV preview keeps escaped quotes, multiline cells and caps rows', async () => {
+  const { delimited } = await import('../src/shared/delimited.ts');
+  assert.deepEqual(delimited('001,"x,y","a""b"\r\n"a\nb",,', ',', 'x').rows,
+    [['001', 'x,y', 'a"b'], ['a\nb', '', '']]);
+  const large = delimited('1\t2\n'.repeat(1001), '\t', 'sample');
+  assert.equal(large.rows.length, 1000);
+  assert.ok(large.truncated);
+});
+
+test('oversized logs only allow bounded tail text and hex offsets', async t => {
+  const { previewFileChunk } = await import('../server/sessionManager.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'ps-log-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'server.log');
+  await writeFile(file, 'abc');
+  const size = 60 * 1024 * 1024;
+  await truncate(file, size);
+  await assert.rejects(previewFileChunk('local', file, 'text', 0, 65536));
+  const tail = await previewFileChunk('local', file, 'text', size - 65536, 65536);
+  assert.equal(tail.bytesRead, 65536);
+  assert.equal(tail.hasMore, false);
+  const hex = await previewFileChunk('local', file, 'hex', 1, 4096);
+  assert.match(hex.hexPreview, /62 63/);
+});

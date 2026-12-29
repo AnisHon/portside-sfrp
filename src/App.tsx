@@ -1,3 +1,4 @@
+import { FileTools } from './components/workspace/FileTools';
 import { makeTab, restoreLayout, snapshotLayout } from './components/workspace/layout';
 import { useActivity } from './components/workspace/useActivity';
 import { usePreviewWindows } from './components/preview/usePreviewWindows';
@@ -411,8 +412,42 @@ export default function App() {
     setSecondaryTab((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const [linked, setLinked] = useState(false);
+  const [differences, setDifferences] = useState(new Map<string, string>());
+  useEffect(() => setLinked(false), [activePrimaryTab.id, splitEnabled, secondaryTab.sessionId, activePrimaryTab.sessionId]);
+
+  const mirror = useCallback((pane: 'primary' | 'secondary', next: string, session?: string) => {
+    if (!linked || !splitEnabled) return;
+    const current = pane === 'primary' ? activePrimaryTab : secondaryTab;
+    const peer = pane === 'primary' ? secondaryTab : activePrimaryTab;
+    if (session && session !== current.sessionId) return setLinked(false);
+    if (next === current.path) return;
+    const up = next === getParentPath(current.path);
+    const peerEntries = pane === 'primary' ? secondaryEntriesRef.current : primaryEntriesRef.current;
+    const name = next.slice(current.path.length).replace(/^[\\/]/, '');
+    const match = next.startsWith(current.path) && getParentPath(next) === current.path
+      ? peerEntries.find(e => e.kind === 'directory' && e.name === name && getParentPath(e.path) === peer.path)
+      : undefined;
+    const path = up ? getParentPath(peer.path) : match?.path;
+    if (!path || path === peer.path) {
+      setLinked(false);
+      notify(t('tools.unlinked'));
+      return;
+    }
+    const patch = { path, history: [...peer.history.slice(0, peer.historyIndex + 1), path],
+      historyIndex: peer.historyIndex + 1, searchQuery: '' };
+    if (pane === 'primary') {
+      updateSecondaryTab(patch);
+      setSelectedSecondary([]);
+    } else {
+      updatePrimaryTab(patch);
+      setSelectedPrimary([]);
+    }
+  }, [linked, splitEnabled, activePrimaryTab, secondaryTab, updatePrimaryTab, updateSecondaryTab, notify, t]);
+
   const navigatePane = useCallback(
     (pane: 'primary' | 'secondary', nextPath: string, nextSessionId?: string) => {
+      mirror(pane, nextPath, nextSessionId);
       const apply = (tab: WorkspaceTab): WorkspaceTab => {
         const sessId = nextSessionId ?? tab.sessionId;
         if (sessId === tab.sessionId && nextPath === tab.path) return tab;
@@ -437,11 +472,14 @@ export default function App() {
         setSelectedPrimary([]);
       }
     },
-    [activePrimaryTab.id]
+    [activePrimaryTab.id, mirror]
   );
 
   const goHistory = useCallback(
     (pane: 'primary' | 'secondary', delta: -1 | 1) => {
+      const current = pane === 'primary' ? activePrimaryTab : secondaryTab;
+      const next = current.history[current.historyIndex + delta];
+      if (next) mirror(pane, next);
       const apply = (tab: WorkspaceTab): WorkspaceTab => {
         const nextIdx = tab.historyIndex + delta;
         if (nextIdx < 0 || nextIdx >= tab.history.length) return tab;
@@ -460,7 +498,7 @@ export default function App() {
         setSelectedPrimary([]);
       }
     },
-    [activePrimaryTab.id]
+    [activePrimaryTab, secondaryTab, mirror]
   );
 
   const openSessionInFocusedPane = useCallback(
@@ -1666,9 +1704,23 @@ export default function App() {
           onReconnectSession={reconnectTab}
         />
 
+        <FileTools source={focusedTab}
+          target={splitEnabled ? (focusedPane === 'secondary' ? activePrimaryTab : secondaryTab) : undefined}
+          reverse={splitEnabled && focusedPane === 'secondary'}
+          selected={focusedSelectedPaths}
+          visibleEntries={() => focusedPane === 'secondary' && splitEnabled ? secondaryEntriesRef.current : primaryEntriesRef.current}
+          peerSelection={focusedPane === 'secondary' ? selectedPrimary : selectedSecondary}
+          linked={linked} toggleLink={() => setLinked(value => !value)}
+          highlight={setDifferences} authorize={requestWriteAuthorization} notify={notify}
+          refresh={() => {
+            setSelectedPrimary([]);
+            setSelectedSecondary([]);
+            setRefreshTick(tick => tick + 1);
+            void refreshSafetyStatus();
+          }} />
         {/* Single or Split Dual-Pane File Viewport */}
         <div className="flex-1 min-h-0 flex overflow-hidden">
-          <FilePane
+          <FilePane differences={differences}
             paneId="primary"
             isFocused={focusedPane === 'primary'}
             tab={activePrimaryTab}
@@ -1777,7 +1829,7 @@ export default function App() {
 
           {splitEnabled && (
             <div className="flex-1 min-w-0 h-full flex border-l border-slate-200 dark:border-slate-800">
-              <FilePane
+              <FilePane differences={differences}
                 paneId="secondary"
                 isFocused={focusedPane === 'secondary'}
                 tab={secondaryTab}

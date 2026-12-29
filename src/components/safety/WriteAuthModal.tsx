@@ -34,6 +34,8 @@ function getOperationLabel(op: WriteOperation | 'revoke-all', t: TranslateFn): s
       return t('safety.opMkdir');
     case 'create-file':
       return t('safety.opCreateFile');
+    case 'organize':
+      return t('tools.organize');
     case 'rename':
       return t('safety.opRename');
     case 'chmod':

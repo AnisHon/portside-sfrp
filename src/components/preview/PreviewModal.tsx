@@ -1,3 +1,5 @@
+import { DataPreview, PdfPreview } from './DataPreview';
+import { isDatabase } from '../../shared/office';
 import { OfficeViewer } from './OfficeViewer';
 import { useHostWindow } from '../common/NativeWindow';
 import {
@@ -104,6 +106,8 @@ export function PreviewModal({
       .previewFile(sessionId, entry.path, activeMode, confirmed, controller.signal)
       .then((res) => {
         if (seq !== previewSeqRef.current) return;
+        setStartOffset(0);
+        setJump(0);
         setData(res);
         setDraft(res.content ?? '');
       })
@@ -121,8 +125,10 @@ export function PreviewModal({
     // Changing UI language must not discard a draft or restart a stream.
   }, [sessionId, entry.path, activeMode, confirmed]);
 
-  const loadNextChunk = useCallback(async () => {
-    if (!data || !data.hasMore || data.nextOffset === undefined) return;
+  const [jump, setJump] = useState(0);
+  const [startOffset, setStartOffset] = useState(0);
+  const loadNextChunk = useCallback(async (offset?: number) => {
+    if (!data || (offset === undefined && (!data.hasMore || data.nextOffset === undefined))) return;
     if (loadingMoreRef.current) return;
 
     const seq = previewSeqRef.current;
@@ -135,12 +141,17 @@ export function PreviewModal({
         sessionId,
         entry.path,
         chunkMode,
-        data.nextOffset,
-        data.chunkSize,
+        offset ?? data.nextOffset!,
+        offset !== undefined ? 65536 : data.chunkSize,
         requestRef.current?.signal
       );
       if (seq !== previewSeqRef.current) return;
+      if (offset !== undefined) setStartOffset(offset);
       setData((prev) => {
+        if (prev && offset !== undefined) return {
+          ...prev, policy: 'load', chunked: true, hexPreview: chunk.hexPreview, content: chunk.content,
+          loadedBytes: chunk.nextOffset, nextOffset: chunk.nextOffset, hasMore: chunk.hasMore, truncated: chunk.hasMore,
+        };
         if (!prev) return prev;
         if (chunkMode === 'hex') {
           const appendedHex = prev.hexPreview
@@ -256,6 +267,10 @@ export function PreviewModal({
   }, [isEditableEditor, handleSave, onClose]);
 
   const ext = entry.extension.toLowerCase();
+  const tail = ext === 'log' && entry.size > 65536 && activeMode !== 'editor' && (
+    <button className="px-2 py-1 text-blue-500 text-xs" disabled={loadingMore}
+      onClick={() => void loadNextChunk(entry.size - 65536)}>{t('tools.tail')}</button>
+  );
   const currentDefaultForExt = ext ? preferences.extensionMap[ext] : undefined;
   const isAlreadyDefault = Boolean(ext && currentDefaultForExt === activeMode);
 
@@ -494,7 +509,7 @@ export function PreviewModal({
                   <ShieldAlert size={22} />
                 </div>
                 <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 mb-2">
-                  {t('previewModal.oversizedRejectTitle')}
+                  {t('previewModal.oversizedRejectTitle')} {tail}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-5">
                   {data.kind === 'image'
@@ -591,7 +606,10 @@ export function PreviewModal({
               </div>
             </div>
           ) : data.kind === 'office' ? (
-            <OfficeViewer key={entry.path} data={data.office} />
+            <div className="flex flex-col h-full">
+              {isDatabase(ext) && <p className="text-xs p-2">{t('tools.snapshot')}</p>}
+              <div className="flex-1 min-h-0"><OfficeViewer key={entry.path} data={data.office} /></div>
+            </div>
           ) : activeMode === 'archive' || data.kind === 'archive' ? (
             <ArchiveViewer
               sessionId={sessionId}
@@ -631,15 +649,16 @@ export function PreviewModal({
               />
             ) : null
           ) : activeMode === 'pdf' || data.kind === 'pdf' ? (
-            <iframe
-              src={data.streamUrl}
-              title={entry.name}
-              className="w-full h-full border-0"
-            />
+            <PdfPreview url={data.streamUrl} name={entry.name} />
           ) : activeMode === 'hex' || data.kind === 'binary' ? (
             <div className="p-5">
               <div className="text-xs text-slate-500 dark:text-slate-400 mb-3 font-mono tabular-nums">
-                {t('previewModal.hexHeader', {
+                <form onSubmit={event => { event.preventDefault(); void loadNextChunk(jump); }}>
+                  <label>{t('tools.offset')} <input type="number" min={0} max={Math.max(0, entry.size - 1)}
+                    value={jump} onChange={e => setJump(Number(e.target.value))} className="border rounded px-2" /></label>
+                  <button disabled={loadingMore} className="px-3 text-blue-500">↵</button>
+                </form>
+                {startOffset > 0 ? formatBytes(startOffset) + ' – ' + formatBytes(loadedBytes) : t('previewModal.hexHeader', {
                   loaded: formatBytes(loadedBytes || Math.min(entry.size, 16 * 1024)),
                   total: formatBytes(totalBytes),
                 })}
@@ -694,17 +713,22 @@ export function PreviewModal({
               <MarkdownRenderer content={data.content ?? ''} darkMode={darkMode} />
               {renderChunkFooter()}
             </div>
+          ) : !data.chunked && ['csv', 'tsv', 'json'].includes(ext) && (data.content?.length ?? 0) <= 524288 ? (
+            <DataPreview key={entry.path} text={data.content ?? ''} ext={ext} name={entry.name}>
+              <CodeViewer code={data.content ?? ''} language={data.language} />
+            </DataPreview>
           ) : (
             <div className="h-full flex flex-col">
               {data.chunked && (
                 <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 shrink-0">
-                  {t('previewModal.codeTruncated', {
+                  {startOffset > 0 ? formatBytes(startOffset) + ' – ' + formatBytes(loadedBytes) : t('previewModal.codeTruncated', {
                     loaded: formatBytes(loadedBytes),
                     total: formatBytes(totalBytes),
                     pct: loadedPct,
                   })}
                 </div>
               )}
+              {tail}
               <div className="flex-1 min-h-0">
                 <CodeViewer
                   code={data.content ?? ''}

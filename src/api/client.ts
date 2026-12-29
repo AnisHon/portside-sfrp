@@ -1,3 +1,4 @@
+import type { Change, Location, RenamePair } from '../shared/fileTools';
 import { translate } from '../i18n/messages';
 import type {
   ArchiveEntryPreviewResponse,
@@ -49,6 +50,19 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  compare(left: Location, right: Location, signal: AbortSignal) {
+    return requestJson<{ id: string; changes: Change[] }>('/api/tools/compare', {
+      method: 'POST', body: JSON.stringify({ left, right }), signal,
+    });
+  },
+  sync(id: string, token: string, signal: AbortSignal) {
+    return requestJson('/api/tools/sync', { method: 'POST', headers: grantHeaders(token), body: JSON.stringify({ id }), signal });
+  },
+  organize(sessionId: string, pairs: RenamePair[], token: string) {
+    return requestJson<RenamePair[]>('/api/tools/organize', {
+      method: 'POST', headers: grantHeaders(token), body: JSON.stringify({ sessionId, pairs }),
+    });
+  },
   getSystemInfo(): Promise<SystemInfo> {
     return requestJson('/api/system');
   },

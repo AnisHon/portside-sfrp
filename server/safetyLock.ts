@@ -372,6 +372,12 @@ export function assertAuthorizedMutation(
 
   const canonical = strictCanonicalMutationPath(sessionId, targetPath);
 
+  if (grant.operation === 'organize' && grant.sessionId === sessionId) {
+    if (operation === 'rename' && grant.canonicalPaths.includes(canonical)) return grant;
+    const paths = sessionId === 'local' ? path : path.posix;
+    if (operation === 'mkdir' && paths.basename(canonical) === '.portside-trash' &&
+        grant.canonicalPaths.some((p, i) => i % 2 && paths.dirname(p) === canonical)) return grant;
+  }
   const artifacts = editArtifacts.get(grant);
   if (artifacts && grant.sessionId === sessionId && grant.operation === 'write') {
     if (artifacts.has(canonical) && ['write', 'rename', 'delete'].includes(operation)) return grant;
@@ -458,7 +464,19 @@ export async function prepareWriteAuthorization(
   };
 
   try {
-    if (req.operation === 'delete') {
+    if (req.operation === 'organize') {
+      const paths = req.paths ?? [];
+      if (!paths.length || paths.length % 2 || paths.length > 2000) throw new Error('无效的批量操作');
+      for (const [index, raw] of paths.entries()) {
+        const file = strictCanonicalMutationPath(sessionId, raw);
+        const reason = getProtectedDeleteReason(sessionId, file, homeDir);
+        if (reason) markBlocked(reason);
+        const entry = await helpers.statPath(sessionId, file);
+        if (index % 2 ? !!entry : !entry) markBlocked('目标已存在或来源不存在：' + file);
+        canonicalPaths.push(file);
+        targets.push({ canonicalPath: file, kind: entry?.kind ?? 'new', size: entry?.size });
+      }
+    } else if (req.operation === 'delete') {
       const rawPaths = Array.isArray(req.paths) ? req.paths : [];
       if (rawPaths.length === 0) {
         throw new WriteLockError('未指定要删除的目标路径', 400, 'EMPTY_TARGETS');

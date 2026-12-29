@@ -1,3 +1,4 @@
+export const isDatabase = (ext: string) => /^(sqlite3?|db)$/i.test(ext);
 export const officeExtensions = ['doc', 'docx', 'xls', 'xlsx', 'xlsm', 'docm'];
 export const isOffice = (extension: string) => officeExtensions.includes(extension.toLowerCase());
 

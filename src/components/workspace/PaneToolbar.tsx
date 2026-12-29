@@ -584,6 +584,7 @@ export function PaneToolbar({
               else onClearSearch();
             }
           }}
+          title="type:file ext:log,txt size>1mb after:2025-01-01"
           placeholder={t('toolbar.searchPlaceholder')}
           className="w-full text-[12px] bg-transparent text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none"
         />

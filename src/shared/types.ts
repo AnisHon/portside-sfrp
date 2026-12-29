@@ -389,6 +389,7 @@ export interface SystemInfo {
 }
 
 export type WriteOperation =
+  | 'organize'
   | 'delete'
   | 'write'
   | 'create-file'

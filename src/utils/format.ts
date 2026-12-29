@@ -1,4 +1,4 @@
-import { isOffice } from '../shared/office.ts';
+import { isDatabase, isOffice } from '../shared/office.ts';
 import type { TranslateFn } from '../i18n';
 import type { FileEntry, OpenMode } from '../shared/types';
 
@@ -41,6 +41,12 @@ export function formatDateTime(ms: number): string {
 
 export function getParentPath(currentPath: string): string {
   if (!currentPath || currentPath === '/') return '/';
+  const root = currentPath.match(/^(?:[A-Za-z]:\\|\\\\[^\\]+\\[^\\]+\\?)/)?.[0];
+  if (root) {
+    const clean = currentPath.replace(/\\+$/, '');
+    const index = clean.lastIndexOf('\\');
+    return index < root.length ? root : clean.slice(0, index);
+  }
   const cleaned = currentPath.replace(/\/+$/, '');
   const idx = cleaned.lastIndexOf('/');
   if (idx <= 0) return '/';
@@ -186,7 +192,7 @@ export function resolveEffectiveOpenMode(
   if (configured && configured !== 'auto') {
     return configured;
   }
-  if (isOffice(ext)) return 'office';
+  if (isOffice(ext) || isDatabase(ext)) return 'office';
   if (isArchiveEntryName(entry.name)) return 'archive';
   if (['md', 'markdown', 'mdx'].includes(ext)) return 'markdown';
   if (entry.mimeType.startsWith('image/')) return 'image';

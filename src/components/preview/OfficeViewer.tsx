@@ -12,7 +12,12 @@ function Spreadsheet({ sheets }: { sheets: SheetPreview[] }) {
   const [page, setPage] = useState(0);
   const sheet = sheets[index];
   const start = page * pageSize;
-  const rows = sheet.rows.slice(start, start + pageSize);
+  const [filter, setFilter] = useState('');
+  const matches = useMemo(() => {
+    const query = filter.trim().toLowerCase();
+    return query ? sheet.rows.filter(row => row.some(value => value.toLowerCase().includes(query))) : sheet.rows;
+  }, [sheet, filter]);
+  const rows = matches.slice(start, start + pageSize);
   const button = 'p-1 rounded hover:bg-blue-100 dark:hover:bg-blue-950 disabled:opacity-30 cursor-pointer';
   return (
     <div className="flex flex-col h-full min-h-0 text-xs bg-white dark:bg-slate-900">
@@ -21,10 +26,12 @@ function Spreadsheet({ sheets }: { sheets: SheetPreview[] }) {
           value={index} onChange={e => { setIndex(Number(e.target.value)); setPage(0); }}>
           {sheets.map((item, i) => <option key={i} value={i}>{item.name}</option>)}
         </select>
+        <input className="min-w-0 border rounded px-2 py-1" placeholder={t('tools.filter')} value={filter}
+          onChange={e => { setFilter(e.target.value); setPage(0); }} />
         <div className="flex items-center gap-2 tabular-nums shrink-0">
           <button className={button} aria-label={t('office.prev')} disabled={!page} onClick={() => setPage(page - 1)}><ChevronLeft size={16} /></button>
-          {rows.length ? start + 1 : 0}–{start + rows.length} / {sheet.rows.length}
-          <button className={button} aria-label={t('office.next')} disabled={start + rows.length >= sheet.rows.length} onClick={() => setPage(page + 1)}><ChevronRight size={16} /></button>
+          {rows.length ? start + 1 : 0}–{start + rows.length} / {matches.length}
+          <button className={button} aria-label={t('office.next')} disabled={start + rows.length >= matches.length} onClick={() => setPage(page + 1)}><ChevronRight size={16} /></button>
         </div>
       </div>
       {sheet.truncated && <p className="p-2 text-amber-700 dark:text-amber-300">{t('office.partial')}</p>}

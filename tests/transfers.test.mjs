@@ -44,6 +44,66 @@ async function fixture(t) {
   return { root, source, dest, targetDir, params };
 }
 
+import { compareTrees, applyChanges, organize } from '../server/fileTools.ts';
+import { renamePairs, searchFilter } from '../src/shared/fileTools.ts';
+
+async function batch(targetSessionId, pairs) {
+  const grant = await authorize({ mode: 'organize', targetSessionId, sourcePaths: pairs.flatMap(p => [p.from, p.to]) });
+  return runWithWriteGrant(grant, () => organize(targetSessionId, pairs));
+}
+
+test('rename preview, filters, trash and undo preserve contents', async t => {
+  const { source, root } = await fixture(t);
+  const entry = await statPath('local', source);
+  assert.ok(searchFilter('type:file ext:txt,js size<1kb 报告')(entry));
+  assert.ok(!searchFilter('size>1mb')(entry));
+  const pairs = renamePairs([entry], '{n}-{name}{ext}', '报告', 'file');
+  assert.equal(pairs[0].to, path.join(root, '001-file 1.txt'));
+  await batch('local', await batch('local', pairs));
+  pairs[0].to = path.join(root, '.portside-trash', 'test');
+  const undo = await batch('local', pairs);
+  assert.equal(await fs.readFile(pairs[0].to, 'utf8'), 'new');
+  await batch('local', undo);
+  assert.equal(await fs.readFile(source, 'utf8'), 'new');
+});
+
+test('sync protects both sides after preview and keeps destination-only items', async t => {
+  const { root, dest, targetDir, params } = await fixture(t);
+  const left = { sessionId: 'local', path: path.join(root, 'in') };
+  const right = { sessionId: 'local', path: targetDir };
+  const signal = new AbortController().signal;
+  await fs.mkdir(left.path);
+  const from = path.join(left.path, path.basename(dest));
+  await fs.writeFile(from, 'new');
+  await fs.writeFile(path.join(targetDir, 'other'), 'keep');
+  const compare = () => compareTrees(left, right, signal);
+  const changes = await compare();
+  const apply = async rows => runWithWriteGrant(await authorize({ ...params,
+    sourcePaths: rows.filter(r => r.action === 'add' || r.action === 'update').map(r => r.source) }),
+    () => applyChanges(left, right, rows, signal));
+  await fs.writeFile(from, 'abc');
+  await assert.rejects(apply(changes));
+  await fs.writeFile(from, 'new');
+  await fs.writeFile(dest, 'xyz');
+  await assert.rejects(apply(changes));
+  assert.equal(await fs.readFile(dest, 'utf8'), 'xyz');
+  await fs.mkdir(path.join(left.path, 'sub'));
+  await fs.writeFile(path.join(left.path, 'sub', 'file'), 'nested');
+  await apply(await compare());
+  assert.equal(await fs.readFile(dest, 'utf8'), 'new');
+  assert.deepEqual((await compare()).map(row => row.action), ['keep']);
+  await assert.rejects(compareTrees(left, left, signal));
+  if (process.platform !== 'win32') {
+    await fs.writeFile(path.join(left.path, 'sub', 'new'), 'test');
+    const pending = await compare();
+    const sibling = path.join(root, 'sibling');
+    await fs.rename(path.join(targetDir, 'sub'), sibling);
+    await fs.symlink(sibling, path.join(targetDir, 'sub'));
+    await assert.rejects(apply(pending), /父目录/);
+    await assert.rejects(fs.stat(path.join(sibling, 'new')), { code: 'ENOENT' });
+  }
+});
+
 test('Windows drive and UNC basenames use the source filesystem', () => {
   for (const p of ['C:\\中文\\file 1.txt', '\\\\server\\share\\file 1.txt']) {
     assert.equal(pathsFor('local', path.win32).basename(p), 'file 1.txt');
@@ -125,6 +185,23 @@ test('isolated SFTP move preserves skipped and newly created files in both direc
   const copy = { ...move, mode: 'copy' };
   // An external editor must not replace content changed after the preview.
   const target = '/out/' + name;
+  const localDir = path.join(root, 'sync');
+  await fs.mkdir(localDir);
+  await fs.writeFile(path.join(localDir, name), 'sync');
+  const left = { sessionId: 'local', path: localDir };
+  const right = { sessionId: session.sessionId, path: '/out' };
+  const signal = new AbortController().signal;
+  const plan = await compareTrees(left, right, signal);
+  await runWithWriteGrant(await authorize({ ...copy, sourcePaths: plan.map(c => c.source) }),
+    () => applyChanges(left, right, plan, signal));
+  assert.equal(await fs.readFile(remoteFile, 'utf8'), 'sync');
+  assert.deepEqual(await compareTrees(left, right, signal), []);
+  await fs.writeFile(remoteFile, 'old');
+  const remoteEntry = await statPath(session.sessionId, target);
+  const restore = await batch(session.sessionId, [{ from: target, to: '/out/.portside-trash/tmp',
+    size: remoteEntry.size, mtime: remoteEntry.mtime }]);
+  await batch(session.sessionId, restore);
+  await fs.rmdir(path.join(remote, '.portside-trash'));
   const edit = { mode: 'write', targetSessionId: session.sessionId, sourcePaths: [target] };
   const write = async original => runWithWriteGrant(await authorize(edit), async () =>
     stageFile(session.sessionId, target, await statPath(session.sessionId, target), 4,

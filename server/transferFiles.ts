@@ -86,7 +86,7 @@ export interface StageControl {
 
 export async function stageFile(id: string, destination: string, existing: FileEntry | null,
   size: number, open: (start?: number, end?: number) => Readable, signal: AbortSignal,
-  progress: (bytes: number) => void, control?: StageControl, expectedHash?: string) {
+  progress: (bytes: number) => void, control?: StageControl, expectedHash?: string, sourceHash?: string) {
   if (existing && existing.kind !== 'file') throw new Error(`无法用文件覆盖目录或链接：${destination}`);
   const storage = transferStorage(id);
   const paths = storage.paths;
@@ -151,6 +151,7 @@ export async function stageFile(id: string, destination: string, existing: FileE
         throw new Error('文件长度不一致，已停止替换');
       }
       const expected = digest.digest('hex');
+      if (sourceHash && expected !== sourceHash) throw new Error('源文件已变化，请重新比较');
       if (await hashFile(id, tmp, signal, control?.wait) !== expected) throw new Error('SHA-256 校验失败');
       await control?.wait();
       if (!unchanged(staged, await storage.stat(tmp))) throw new Error('临时文件已变化，已停止替换');

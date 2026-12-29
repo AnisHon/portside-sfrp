@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { registerTools } from './server/routes/tools.ts';
 import { desktopSession } from './server/desktopSession.ts';
 import { unlockDesktopVault } from './server/vault.ts';
 import fs from 'node:fs';
@@ -30,6 +31,7 @@ async function bootstrap() {
   }
   app.use(express.json({ limit: '10mb' }));
 
+  registerTools(app);
   registerSystemRoutes(app);
   registerConnectionRoutes(app);
   registerTerminalRoutes(app);

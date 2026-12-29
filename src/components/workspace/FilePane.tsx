@@ -1,3 +1,4 @@
+import { searchFilter } from '../../shared/fileTools';
 import { usePaneSearch } from './usePaneSearch';
 import {
   AlertCircle,
@@ -39,6 +40,7 @@ import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu';
 import { createRefreshQueue } from './refreshQueue';
 import { recordDuration } from '../../utils/diagnostics';
 import { grid, gridColumns, gridHits, viewportRange } from './viewport';
+import { Thumbnail } from './Thumbnail';
 import { FileIcon } from './FileIcon';
 import { PaneToolbar } from './PaneToolbar';
 import type { WorkspaceTab } from './TabBar';
@@ -69,6 +71,7 @@ function isSameOrDescendantPath(candidatePath: string, ancestorPath: string): bo
 }
 
 export interface FilePaneProps {
+  differences: Map<string, string>;
   paneId: 'primary' | 'secondary';
   isFocused: boolean;
   tab: WorkspaceTab;
@@ -145,6 +148,7 @@ const FileDetails = React.memo(function FileDetails({
 });
 
 export function FilePane({
+  differences,
   paneId,
   isFocused,
   tab,
@@ -461,10 +465,11 @@ export function FilePane({
 
   const visibleEntries = useMemo(() => {
     const source: FileEntry[] = searchResults ?? entries;
+    const matchesEntry = searchFilter(tab.searchQuery);
     const filtered = source.filter((entry) => {
       if (!tab.showHidden && entry.hidden) return false;
       if (!searchResults && tab.searchQuery.trim()) {
-        return entry.name.toLowerCase().includes(tab.searchQuery.trim().toLowerCase());
+        return matchesEntry(entry);
       }
       return true;
     });
@@ -1678,6 +1683,7 @@ export function FilePane({
                 <div
                   key={entry.path}
                   data-entry-path={entry.path}
+                  data-difference={differences.get(tab.sessionId + ':' + entry.path)}
                   draggable={!isRenaming}
                   onDragStart={(e) => handleRowDragStart(entry, e)}
                   onDragEnd={handleRowDragEnd}
@@ -1805,6 +1811,7 @@ export function FilePane({
                 <div
                   key={entry.path}
                   data-entry-path={entry.path}
+                  data-difference={differences.get(tab.sessionId + ':' + entry.path)}
                   draggable={!isRenaming}
                   onDragStart={(e) => handleRowDragStart(entry, e)}
                   onDragEnd={handleRowDragEnd}
@@ -1850,9 +1857,8 @@ export function FilePane({
                       }`}
                     />
                   )}
-                  <FileIcon
+                  <Thumbnail sessionId={tab.sessionId}
                     entry={entry}
-                    size={36}
                     className={`mb-2 ${isSelected && isFocused ? '!text-white !fill-white/20' : ''}`}
                   />
                   {isRenaming ? (

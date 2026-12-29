@@ -35,7 +35,36 @@ function workbook(bytes) {
   return { type: 'excel', sheets };
 }
 
+function database(snapshot) {
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(snapshot, { readOnly: true, allowExtension: false });
+  const quote = name => '"' + name.replaceAll('"', '""') + '"';
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY');
+    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND rootpage>0 AND name NOT LIKE 'sqlite_%' LIMIT 21").all();
+    if (!tables.length) return { type: 'text', text: '∅' };
+    const sheets = tables.slice(0, 20).map(({ name }) => {
+      const fields = db.prepare('SELECT name FROM pragma_table_info(?) LIMIT 33').all(name);
+      const columns = fields.slice(0, 32).map(field => field.name);
+      const projection = columns.map((column, i) => {
+        const key = quote(column);
+        return `CASE typeof(${key}) WHEN 'blob' THEN '[BLOB]' WHEN 'null' THEN 'NULL'
+          ELSE substr(CAST(${key} AS TEXT),1,256) END AS c${i}`;
+      });
+      const sample = db.prepare('SELECT ' + projection.join(',') + ' FROM ' + quote(name) + ' LIMIT 101').all();
+      const rows = sample.slice(0, 100).map(row => columns.map((_, i) => row['c' + i]));
+      const truncated = sample.length > 100 || fields.length > 32 || tables.length > 20 ||
+        rows.some(row => row.some(value => value.length >= 256));
+      return { name, columns, rows, truncated };
+    });
+    return { type: 'excel', sheets };
+  } finally {
+    db.close();
+  }
+}
+
 async function parse() {
+  if (workerData.snapshot) return database(workerData.snapshot);
   const { extension, bytes } = workerData;
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const signature = buffer.readUInt32LE(0);
